@@ -359,8 +359,10 @@ function Home() {
     </>
   );
 }
+const CloudStudio = lazy(() => import("./studio/CloudStudio"));
 const Studio = lazy(() => import("./studio/Studio"));
 function Admin() {
+  const [cloud, setCloud] = useState(false);
   const [studio, showStudio] = useState(false);
   const [opened, open] = useState(false);
   const [release, selectRelease] = useState(false);
@@ -428,7 +430,23 @@ function Admin() {
           <div hidden={!studio}>
             {opened && (
               <Suspense fallback={<p>Učitavam Studio…</p>}>
-                <Studio compose={(body) => api(key, body)} />
+                <div className="tabs">
+                  <button aria-pressed={!cloud} onClick={() => setCloud(false)}>
+                    Lokalni Studio
+                  </button>
+                  <button aria-pressed={cloud} onClick={() => setCloud(true)}>
+                    ACE-Step 1.5
+                  </button>
+                </div>
+                <div hidden={cloud}>
+                  <Studio compose={(body) => api(key, body)} />
+                </div>
+                <div hidden={!cloud}>
+                  <CloudStudio
+                    visible={studio && cloud}
+                    request={(body) => api(key, body)}
+                  />
+                </div>
               </Suspense>
             )}
           </div>

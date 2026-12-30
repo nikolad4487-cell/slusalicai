@@ -1,0 +1,278 @@
+import { useEffect, useState } from "react";
+import { Cloud, Download, RefreshCw } from "lucide-react";
+import "./studio.css";
+
+type State = "queued" | "unknown" | "ready" | "failed";
+type Song = {
+  id: string;
+  title: string;
+  stamp: number;
+  duration: number;
+  format: string;
+  state: State;
+};
+type History = { songs: Song[]; enabled: boolean; remaining: number };
+type Link = { url: string; download: string };
+const states = {
+  queued: "U redu ili u izradi",
+  unknown: "Provjeri stanje",
+  ready: "Spremno",
+  failed: "Neuspjelo",
+};
+
+export default function CloudStudio({
+  request,
+  visible,
+}: {
+  request: (b: object) => Promise<any>;
+  visible: boolean;
+}) {
+  const [history, setHistory] = useState<History>(),
+    [voice, setVoice] = useState("female"),
+    [text, write] = useState("");
+  const [notice, report] = useState(""),
+    [busy, setBusy] = useState(false),
+    [player, play] = useState<Link & { id: string }>();
+  const instrumental = voice === "instrumental";
+  async function refresh() {
+    setHistory(await request({ action: "ace.history" }));
+  }
+  async function check(id: string, listen = false) {
+    const result = await request({ action: "ace.status", id });
+    setHistory(
+      (h) =>
+        h && {
+          ...h,
+          songs: h.songs.map((s) =>
+            s.id === id ? { ...s, state: result.state } : s,
+          ),
+        },
+    );
+    if (listen && result.state === "ready") play({ ...result, id });
+  }
+  useEffect(() => {
+    if (visible) refresh().catch((e) => report(e.message));
+  }, [visible]);
+  useEffect(() => {
+    if (!visible) return;
+    const queued = history?.songs.filter((s) => s.state === "queued") || [];
+    if (!queued.length) return;
+    const timer = setTimeout(async () => {
+      try {
+        for (const song of queued) await check(song.id);
+      } catch {
+        report("Provjera nije uspjela. Osvježi povijest.");
+      }
+    }, 12000);
+    return () => clearTimeout(timer);
+  }, [history, visible]);
+  return (
+    <div className="studio">
+      <div className="studioTop">
+        <small>
+          <Cloud /> ACE-Step 1.5 · privatno
+        </small>
+        <h2>Nova pjesma</h2>
+        <p>
+          Tekst i opis obrađuje Modal. Snimke se spremaju u privatni Cloudflare
+          R2. Pokretanje GPU-a može se naplatiti.
+        </p>
+        {history && !history.enabled && (
+          <strong>
+            Generiranje je isključeno. Provjeri vezu s Modalom i dnevno
+            ograničenje na Vercelu.
+          </strong>
+        )}
+      </div>
+      <div className="studioGrid">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (busy || !history?.enabled || !history.remaining) return;
+            const fields = Object.fromEntries(new FormData(e.currentTarget));
+            if (
+              !confirm(
+                "Poslati pjesmu na Modal? GPU se može naplatiti i ako zatvoriš stranicu.",
+              )
+            )
+              return;
+            setBusy(true);
+            report("Šaljem zahtjev…");
+            try {
+              await request({
+                ...fields,
+                action: "ace.create",
+                voice,
+                lyrics: instrumental ? "" : text,
+                duration: Number(fields.duration),
+              });
+              report("Zahtjev je u redu. Status se osvježava automatski.");
+            } catch (e) {
+              report((e as Error).message);
+            } finally {
+              await refresh().catch(() =>
+                report("Provjeri povijest prije ponovnog slanja."),
+              );
+              setBusy(false);
+            }
+          }}
+        >
+          <fieldset disabled={busy}>
+            <label>
+              Naziv pjesme
+              <input name="title" maxLength={100} required />
+            </label>
+            <div className="pair">
+              <label>
+                Žanr
+                <input
+                  name="genre"
+                  list="genres"
+                  defaultValue="Pop"
+                  maxLength={60}
+                  required
+                />
+              </label>
+              <datalist id="genres">
+                {[
+                  "Pop",
+                  "Rock",
+                  "Hip hop",
+                  "Dance",
+                  "Tamburica",
+                  "Balada",
+                  "EDM",
+                  "Jazz",
+                  "Folk",
+                ].map((g) => (
+                  <option key={g}>{g}</option>
+                ))}
+              </datalist>
+              <label>
+                Vokal
+                <select
+                  value={voice}
+                  onChange={(e) => setVoice(e.target.value)}
+                >
+                  <option value="female">Ženski</option>
+                  <option value="male">Muški</option>
+                  <option value="instrumental">Instrumental</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              Opis pjesme
+              <textarea
+                name="prompt"
+                rows={4}
+                maxLength={400}
+                required
+                placeholder="Ugođaj, instrumenti, tema, tempo…"
+              />
+            </label>
+            <div className="pair">
+              <label>
+                Jezik
+                <select name="language">
+                  <option value="hr">Hrvatski</option>
+                  <option value="en">Engleski</option>
+                </select>
+              </label>
+              <label>
+                Trajanje
+                <select name="duration" defaultValue="180">
+                  <option value="30">Proba · 30 s</option>
+                  {[3, 4, 5, 6].map((m) => (
+                    <option key={m} value={m * 60}>
+                      {m} min
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label>
+              Format snimke
+              <select name="format" defaultValue="mp3">
+                <option value="mp3">MP3</option>
+                <option value="wav">WAV</option>
+              </select>
+            </label>
+            {!instrumental && (
+              <label>
+                Stihovi
+                <textarea
+                  rows={10}
+                  value={text}
+                  onChange={(e) => write(e.target.value)}
+                  placeholder="Upiši sve stihove ili ostavi prazno da ih ACE-Step napiše prema opisu."
+                />
+                <span>
+                  {text.length} / 4095 znakova. Za duži tekst odaberi više
+                  minuta. Model može preskočiti ili ponoviti riječi.
+                </span>
+              </label>
+            )}
+            <button
+              className="orange"
+              disabled={
+                !history?.enabled ||
+                !history.remaining ||
+                (!instrumental && text.length > 4095)
+              }
+            >
+              Pokreni ACE-Step
+            </button>
+            <span>
+              Preostalo zahtjeva danas (UTC) · {history?.remaining ?? "…"}
+            </span>
+          </fieldset>
+        </form>
+        <div className="workbench" style={{ position: "static" }}>
+          <div className="line">
+            <h3>Moje pjesme</h3>
+            <button onClick={() => refresh().catch((e) => report(e.message))}>
+              <RefreshCw size={16} /> Osvježi
+            </button>
+          </div>
+          <strong role="status">{notice}</strong>
+          {history && !history.songs.length && (
+            <p>Ovdje će se prikazati pjesme izrađene u oblaku.</p>
+          )}
+          {history?.songs.map((s) => (
+            <article key={s.id}>
+              <time>
+                {new Date(s.stamp).toLocaleString("hr-HR")} ·{" "}
+                {s.format.toUpperCase()} · {s.duration} s
+              </time>
+              <h3>{s.title}</h3>
+              <p>{states[s.state]}</p>
+              <button
+                onClick={() =>
+                  check(s.id, true).catch((e) => report(e.message))
+                }
+              >
+                {s.state === "ready" ? "Otvori snimku" : "Provjeri status"}
+              </button>
+              {player?.id === s.id && (
+                <>
+                  <audio controls src={player.url} />
+                  <a
+                    href={player.download}
+                    referrerPolicy="no-referrer"
+                    download
+                  >
+                    <Download /> Preuzmi pjesmu
+                  </a>
+                  <span>
+                    Privatna poveznica vrijedi 15 minuta. Otvori snimku ponovno
+                    za novu poveznicu.
+                  </span>
+                </>
+              )}
+            </article>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

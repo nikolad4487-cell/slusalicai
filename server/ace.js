@@ -1,0 +1,171 @@
+import { randomUUID } from "node:crypto";
+
+export const aceTable =
+  "acesongs(id TEXT PRIMARY KEY, title TEXT NOT NULL, stamp BIGINT NOT NULL, daykey TEXT NOT NULL, slot INTEGER NOT NULL, format TEXT NOT NULL, duration INTEGER NOT NULL, state TEXT NOT NULL, job TEXT, UNIQUE(daykey,slot))";
+
+function connection() {
+  const {
+    ACE_MODAL_URL: url,
+    ACE_MODAL_KEY: key,
+    ACE_MODAL_SECRET: secret,
+  } = process.env;
+  if (!url || !key || !secret) return null;
+  try {
+    const endpoint = new URL(url.trim());
+    if (
+      endpoint.protocol !== "https:" ||
+      !endpoint.hostname.endsWith(".modal.run") ||
+      endpoint.username ||
+      endpoint.password
+    )
+      return null;
+    return {
+      endpoint,
+      headers: {
+        "Modal-Key": key.trim(),
+        "Modal-Secret": secret.trim(),
+        "Content-Type": "application/json",
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+async function remote(config, body) {
+  const res = await fetch(config.endpoint, {
+    method: "POST",
+    headers: config.headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(25000),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw Error("Modal " + res.status);
+  return res.json();
+}
+const unavailable =
+  "Veza s Modalom nije uspjela. Provjeri postavke i zapisnik prije novog pokušaja.";
+export async function ace(b, run, send) {
+  const config = connection();
+  const limit = Number(process.env.ACE_DAILY_LIMIT ?? 3);
+  const enabled = Boolean(config && Number.isInteger(limit) && limit > 0);
+  const now = Date.now(),
+    day = new Date(now).toISOString().slice(0, 10);
+  if (b.action === "ace.history") {
+    const songs = (
+      await run(
+        "SELECT id,title,stamp,format,duration,state FROM acesongs ORDER BY stamp DESC LIMIT 50",
+      )
+    ).rows;
+    const used = Number(
+      (await run("SELECT COUNT(*) AS used FROM acesongs WHERE daykey=?", day))
+        .rows[0].used,
+    );
+    return send({
+      songs,
+      enabled,
+      remaining: enabled ? Math.max(0, limit - used) : 0,
+    });
+  }
+  if (!config) return send({ error: "Cloud generator još nije povezan." }, 503);
+  if (b.action === "ace.create") {
+    if (!enabled) return send({ error: "Generiranje je isključeno." }, 403);
+    const { title, prompt, lyrics, genre, voice, language, duration, format } =
+      b;
+    const string = (x, max) =>
+      typeof x === "string" && x.length <= max && x.trim();
+    if (
+      !string(title, 100) ||
+      !string(prompt, 400) ||
+      !string(genre, 60) ||
+      typeof lyrics !== "string" ||
+      lyrics.length >= 4096 ||
+      !["male", "female", "instrumental"].includes(voice) ||
+      !["hr", "en"].includes(language) ||
+      ![30, 180, 240, 300, 360].includes(duration) ||
+      !["mp3", "wav"].includes(format) ||
+      (voice === "instrumental" && lyrics.trim())
+    )
+      return send(
+        { error: "Provjeri opis, trajanje i tekst (najviše 4095 znakova)." },
+        400,
+      );
+    const id = randomUUID();
+    // The unique day/slot pair also protects the daily cap across Vercel instances.
+    const claim = await run(
+      "INSERT INTO acesongs(id,title,stamp,daykey,slot,format,duration,state) SELECT ?,?,?,?,COUNT(*)+1,?,?,'queued' FROM acesongs WHERE daykey=? HAVING COUNT(*)<? ON CONFLICT DO NOTHING",
+      id,
+      title.trim(),
+      now,
+      day,
+      format,
+      duration,
+      day,
+      limit,
+    );
+    if (!claim.rowsAffected)
+      return send(
+        {
+          error:
+            "Dosegnuta je dnevna granica ili je drugi zahtjev upravo poslan.",
+        },
+        429,
+      );
+    try {
+      const { job } = await remote(config, {
+        action: "generate",
+        id,
+        format,
+        language,
+        duration,
+        voice,
+        genre,
+        prompt,
+        lyrics,
+      });
+      if (!job || typeof job !== "string") throw Error();
+      await run("UPDATE acesongs SET job=? WHERE id=?", job, id);
+      return send({ id });
+    } catch {
+      // A timeout can occur after dispatch. Never automatically resubmit a paid task.
+      await run("UPDATE acesongs SET state='unknown' WHERE id=?", id);
+      return send({ error: unavailable }, 502);
+    }
+  }
+  if (b.action !== "ace.status" || typeof b.id !== "string")
+    return send({}, 400);
+  const song = (await run("SELECT * FROM acesongs WHERE id=?", b.id)).rows[0];
+  if (!song) return send({}, 404);
+  try {
+    const result = await remote(config, {
+      action: "status",
+      id: song.id,
+      format: song.format,
+      job: song.job,
+    });
+    if (!["ready", "queued", "failed", "unknown"].includes(result.state))
+      throw Error();
+    if (result.state === "ready") {
+      for (const link of [result.url, result.download]) {
+        const u = new URL(link);
+        if (
+          u.protocol !== "https:" ||
+          !u.hostname.endsWith(".r2.cloudflarestorage.com")
+        )
+          throw Error();
+      }
+    }
+    if (result.state !== song.state)
+      await run(
+        "UPDATE acesongs SET state=? WHERE id=?",
+        result.state,
+        song.id,
+      );
+    return send(
+      result.state === "ready"
+        ? { state: "ready", url: result.url, download: result.download }
+        : { state: result.state },
+    );
+  } catch {
+    return send({ error: unavailable }, 502);
+  }
+}

@@ -31,3 +31,7 @@ Prijavi se na `/admin` i otvori Studio. Zahtjev za skladanje prolazi istu poslu�
 - WAV za novu glazbu, SRT za titlove i WebM za video s titlovima ili bez njih. Za WebM koristi aktualni Chrome na računalu preko HTTPS-a s podrškom za WebCodecs VP9 i Opus. Najdulje trajanje je deset minuta i izvoz se odvija u memoriji.
 
 Pokreni `npm run test:studio` za provjeru prijave, generiranja, prijenosa i titlova. Za provjeru cijelog izvoza pokreni `EXPORT_TEST=1 npm run test:studio`.
+
+## Privatni generator u oblaku
+
+U administraciji odaberi Studio → ACE-Step 1.5. [Postavljanje Modala, Supabasea i privatne pohrane R2](cloud/README.md). Dok ne povežeš Modal, pokretanje je isključeno.

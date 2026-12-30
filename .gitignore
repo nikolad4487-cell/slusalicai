@@ -4,3 +4,6 @@ dist/
 .playwright/
 *.tsbuildinfo
 .env*
+
+.venv/
+__pycache__/

@@ -1,3 +1,4 @@
+import { ace, aceTable } from "../server/ace.js";
 import { compose } from "../server/compose.js";
 import { subscribe, webhook, saveVideo } from "../server/websub.js";
 import pg from "pg";
@@ -17,6 +18,7 @@ class DatabaseConfigError extends Error {}
 
 let db, refreshing;
 const tables = [
+  aceTable,
   "ytconfig(id INTEGER PRIMARY KEY,channel TEXT)",
   "subscriptions(channel TEXT PRIMARY KEY,secret TEXT,renew BIGINT,expires BIGINT)",
   "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
@@ -99,7 +101,7 @@ async function connect() {
     let i = 0;
     const query = sql
       .replace(
-        /\b(items|inbox|videos|sync|subscriptions|ytconfig)\b/g,
+        /\b(items|inbox|videos|sync|subscriptions|ytconfig|acesongs)\b/g,
         "slusalicai.$1",
       )
       .replace(/\?/g, () => "$" + ++i);
@@ -326,6 +328,11 @@ export default async function handler(req, res) {
       if (!v || v.length > max) throw new InputError(k);
       return v;
     };
+    if (typeof b.action === "string" && b.action.startsWith("ace.")) {
+      if (!admin)
+        return send({ error: "Potrebna je administratorska prijava." }, 401);
+      return await ace(b, run, send);
+    }
     if (b.action === "pronounce") {
       if (!admin) return send({ error: "Prijavi se kao administrator." }, 401);
       if (

@@ -9,6 +9,7 @@ const dir = await mkdtemp(join(tmpdir(), "studio-"));
 console.log(dir);
 process.env.ADMIN_PASSWORD = randomUUID();
 process.env.PORTAL_TEST_MEMORY = "1";
+process.env.ACE_MODAL_URL = "";
 process.env.SUPABASE_DB_URL = "";
 const server = await createServer({
   server: { host: "127.0.0.1", port: 5194, strictPort: true },
@@ -38,7 +39,16 @@ try {
   await page.fill("[type=password]", process.env.ADMIN_PASSWORD);
   await page.getByText("Prijava", { exact: true }).click();
   await page.getByText("Studio", { exact: true }).click();
-  const pane = page.locator(".studio");
+  await page.getByText("ACE-Step 1.5", { exact: true }).click();
+  await page.getByText(/Generiranje je isključeno/).waitFor();
+  assert.ok(await page.getByText("Pokreni ACE-Step").isDisabled());
+  await page.getByRole("combobox", { name: "Vokal" }).selectOption("instrumental");
+  assert.equal(
+    await page.locator(".studio:visible").getByText("Stihovi").count(),
+    0,
+  );
+  await page.getByText("Lokalni Studio", { exact: true }).click();
+  const pane = page.locator(".studio:visible");
   await pane
     .getByLabel("Tekst pjesme")
     .fill(
