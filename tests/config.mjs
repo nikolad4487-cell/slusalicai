@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import handler from "../api/portal.js";
 
 process.env.VERCEL = "1";
+process.env.SUPABASE_DB_CA = "invalid";
 for (const [url, code] of [
   ["", "DB_URL_MISSING"],
   ["invalid", "DB_URL_INVALID"],
+  ["postgresql://postgres:test@example.org:6543/postgres", "DB_CA_INVALID"],
   ["https://example.supabase.co", "DB_URL_INVALID"],
   [
     "postgresql://postgres:[YOUR-PASSWORD]@example.org:6543/postgres",

@@ -1,4 +1,5 @@
 import pg from "pg";
+import { X509Certificate } from "node:crypto";
 import { createClient } from "@libsql/client";
 import { XMLParser } from "fast-xml-parser";
 import { timingSafeEqual, randomUUID } from "node:crypto";
@@ -14,6 +15,18 @@ const tables = [
   "videos(id TEXT PRIMARY KEY,title TEXT,stamp BIGINT)",
   "sync(id INTEGER PRIMARY KEY,stamp BIGINT,ok INTEGER)",
 ];
+function databaseTLS(host) {
+  const pem = process.env.SUPABASE_DB_CA?.trim().replace(/\\n/g, "\n");
+  if (!pem) return host === "127.0.0.1" ? false : { rejectUnauthorized: true };
+  try {
+    const ca = new X509Certificate(pem);
+    if (!ca.ca) throw new Error();
+    return { ca: ca.toString(), rejectUnauthorized: true };
+  } catch {
+    throw new DatabaseConfigError("DB_CA_INVALID");
+  }
+}
+
 async function connect() {
   const url = process.env.SUPABASE_DB_URL?.trim().replace(
     /^(['"])(.*)\1$/,
@@ -54,7 +67,7 @@ async function connect() {
     max: 3,
     connectionTimeoutMillis: 8000,
     allowExitOnIdle: true,
-    ssl: uri.hostname === "127.0.0.1" ? false : { rejectUnauthorized: true },
+    ssl: databaseTLS(uri.hostname),
   });
   try {
     await pool.query(
@@ -273,10 +286,21 @@ export default async function handler(req, res) {
                   e.code,
                 )
               ? "DB_NETWORK"
-              : /CERT|TLS|SELF_SIGNED/.test(e.code ?? "")
+              : /CERT|TLS|SELF_SIGNED|UNABLE_TO_VERIFY_LEAF_SIGNATURE/.test(
+                    e.code ?? "",
+                  )
                 ? "DB_TLS"
                 : "PORTAL_UNAVAILABLE";
-    console.error("Portal:", code);
+    const reason = [
+      "CERT_HAS_EXPIRED",
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    ].includes(e.code)
+      ? e.code
+      : "";
+    console.error("Portal:", code, reason);
     send({ error: "Baza trenutačno nije dostupna.", code }, 503);
   }
 }

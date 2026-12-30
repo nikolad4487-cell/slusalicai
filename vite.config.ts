@@ -7,6 +7,7 @@ function portal(server: Pick<ViteDevServer, "middlewares" | "config">) {
     loadEnv(server.config?.mode ?? "development", process.cwd(), [
       "ADMIN_PASSWORD",
       "SUPABASE_DB_URL",
+      "SUPABASE_DB_CA",
       "YOUTUBE_CHANNEL_ID",
     ]),
   );
