@@ -164,6 +164,7 @@ function Contact() {
   );
 }
 function Home() {
+  const [playing, play] = useState<Item | null>(null);
   const [data, set] = useState<Data>(),
     [failed, fail] = useState(false);
   useEffect(() => {
@@ -225,15 +226,56 @@ function Home() {
           </div>
           {data?.videos.length ? (
             <div className="grid">
-              {data.videos.map((v) => (
-                <a key={v.id} href={"https://www.youtube.com/watch?v=" + v.id}>
-                  <img
-                    loading="lazy"
-                    src={"https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg"}
-                    alt=""
+              {playing && (
+                <dialog
+                  className="player"
+                  aria-label={playing.title}
+                  ref={(node) => {
+                    if (node && !node.open) node.showModal();
+                  }}
+                  onClose={() => play(null)}
+                >
+                  <div className="line">
+                    <strong>{playing.title}</strong>
+                    <button onClick={() => play(null)}>Zatvori</button>
+                  </div>
+                  <iframe
+                    title={playing.title}
+                    src={
+                      "https://www.youtube-nocookie.com/embed/" +
+                      playing.id +
+                      "?autoplay=1&playsinline=1"
+                    }
+                    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
                   />
+                  <a
+                    href={"https://www.youtube.com/watch?v=" + playing.id}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Otvori na YouTubeu <ArrowUpRight />
+                  </a>
+                </dialog>
+              )}
+              {data.videos.map((v) => (
+                <button
+                  className="videoCard"
+                  key={v.id}
+                  onClick={() => play(v)}
+                  aria-label={"Pokreni " + v.title}
+                >
+                  <div className="cover">
+                    <Play fill="currentColor" />
+                    <img
+                      loading="lazy"
+                      src={"https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg"}
+                      alt=""
+                    />
+                  </div>
                   {v.title}
-                </a>
+                </button>
               ))}
             </div>
           ) : (

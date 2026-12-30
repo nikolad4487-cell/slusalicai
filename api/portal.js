@@ -1,7 +1,7 @@
 import pg from "pg";
 import { X509Certificate } from "node:crypto";
 import { createClient } from "@libsql/client";
-import { FeedError, videos } from "../server/youtube.js";
+import { FeedError, videos, apiVideos } from "../server/youtube.js";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
@@ -120,15 +120,43 @@ const statuses = [
   "TIMEOUT",
   "NETWORK",
   "SAVE_FAILED",
+  "API_OK",
+  "RSS_FALLBACK",
+  "API_400",
+  "API_403",
+  "API_404",
+  "API_429",
 ];
+const connected = (status) => ["OK", "API_OK", "RSS_FALLBACK"].includes(status);
 async function sync(sql) {
+  const key = process.env.YOUTUBE_API_KEY?.trim();
+  const channel = process.env.YOUTUBE_CHANNEL_ID;
   const last = (await sql.execute("SELECT * FROM sync WHERE id=1")).rows[0];
-  if (last && Date.now() - last.stamp < (last.ok === 1 ? 300000 : 60000))
+  if (
+    last &&
+    !(key && last.ok === 1) &&
+    Date.now() - last.stamp < (connected(statuses[last.ok]) ? 300000 : 60000)
+  )
     return statuses[last.ok] ?? "UNAVAILABLE";
   let status = "OK";
   let saving = false;
   try {
-    const rows = await videos(process.env.YOUTUBE_CHANNEL_ID);
+    let rows;
+    if (key) {
+      try {
+        rows = await apiVideos(channel, key);
+        status = "API_OK";
+      } catch (error) {
+        console.warn(
+          "YouTube API:",
+          error instanceof FeedError ? error.message : "NETWORK",
+        );
+        rows = await videos(channel).catch(() => {
+          throw error;
+        });
+        status = "RSS_FALLBACK";
+      }
+    } else rows = await videos(channel);
     saving = true;
     if (rows.length)
       await sql.batch(
@@ -194,7 +222,7 @@ export default async function handler(req, res) {
       });
       const youtube = await refreshing;
       return send({
-        connected: youtube === "OK",
+        connected: connected(youtube),
         youtube,
         items: (
           await run(

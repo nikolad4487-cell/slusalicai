@@ -51,3 +51,36 @@ export async function videos(channel) {
     }
   }
 }
+
+// playlistItems costs one quota unit per request.
+export async function apiVideos(channel, key) {
+  const id = channel?.trim().replace(/^(['"])(.*)\1$/, "$2");
+  if (!/^UC[\w-]{22}$/.test(id)) throw new FeedError("CHANNEL_ID");
+  const url = new URL("https://www.googleapis.com/youtube/v3/playlistItems");
+  url.search = new URLSearchParams({
+    part: "snippet,contentDetails,status",
+    playlistId: "UU" + id.slice(2),
+    maxResults: "15",
+  });
+  const response = await fetch(url, {
+    headers: { "X-Goog-Api-Key": key },
+    redirect: "error",
+    signal: AbortSignal.timeout(4500),
+  });
+  if (!response.ok) throw new FeedError("API_" + response.status);
+  const { items } = await response.json();
+  if (!Array.isArray(items)) throw new FeedError("INVALID_FEED");
+  return items.flatMap(({ snippet, contentDetails, status }) => {
+    const published = contentDetails?.videoPublishedAt || snippet?.publishedAt;
+    const videoId = contentDetails?.videoId;
+    if (
+      status?.privacyStatus !== "public" ||
+      snippet?.channelId !== id ||
+      !/^[\w-]{11}$/.test(videoId) ||
+      !snippet.title ||
+      !Number.isFinite(Date.parse(published))
+    )
+      return [];
+    return [{ "yt:videoId": videoId, title: snippet.title, published }];
+  });
+}

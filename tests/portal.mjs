@@ -10,6 +10,7 @@ process.env.SUPABASE_DB_URL = process.env.TEST_PG_PORT
 const native = global.fetch;
 const channel = "UC" + "a".repeat(22);
 delete process.env.YOUTUBE_CHANNEL_ID;
+process.env.YOUTUBE_API_KEY = "";
 global.fetch = async (url, ...args) => {
   if (String(url).startsWith("https://www.youtube.com/@"))
     return new Response("channel_id=" + channel);
@@ -36,7 +37,17 @@ try {
   page.on("pageerror", (e) => console.error(e));
   await page.route("https://i.ytimg.com/**", (r) => r.abort());
   await page.goto(base);
-  await page.locator(".grid a").waitFor();
+  await page.route("https://www.youtube-nocookie.com/**", (r) =>
+    r.fulfill({ body: "Player" }),
+  );
+  await page.locator(".videoCard").click();
+  assert.equal(
+    await page.locator("dialog iframe").getAttribute("src"),
+    "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?autoplay=1&playsinline=1",
+  );
+  assert.equal(page.url(), base + "/");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog").waitFor({ state: "detached" });
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,

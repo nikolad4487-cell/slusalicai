@@ -9,6 +9,7 @@ function portal(server: Pick<ViteDevServer, "middlewares" | "config">) {
       "SUPABASE_DB_URL",
       "SUPABASE_DB_CA",
       "YOUTUBE_CHANNEL_ID",
+      "YOUTUBE_API_KEY",
     ]),
   );
   server.middlewares.use("/api/portal", handler);
