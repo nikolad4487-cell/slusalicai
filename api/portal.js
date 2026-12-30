@@ -4,6 +4,9 @@ import { XMLParser } from "fast-xml-parser";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
+class InputError extends Error {}
+class DatabaseConfigError extends Error {}
+
 let db, refreshing;
 const tables = [
   "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
@@ -12,9 +15,12 @@ const tables = [
   "sync(id INTEGER PRIMARY KEY,stamp BIGINT,ok INTEGER)",
 ];
 async function connect() {
-  const url = process.env.SUPABASE_DB_URL;
+  const url = process.env.SUPABASE_DB_URL?.trim().replace(
+    /^(['"])(.*)\1$/,
+    "$2",
+  );
   if (!url) {
-    if (process.env.VERCEL) throw Error("Missing SUPABASE_DB_URL");
+    if (process.env.VERCEL) throw new DatabaseConfigError("DB_URL_MISSING");
     const local = createClient({
       url:
         process.env.PORTAL_TEST_MEMORY === "1"
@@ -24,7 +30,23 @@ async function connect() {
     await local.batch(tables.map((t) => "CREATE TABLE IF NOT EXISTS " + t));
     return local;
   }
-  const uri = new URL(url);
+  let uri;
+  try {
+    uri = new URL(url);
+    if (
+      !["postgresql:", "postgres:"].includes(uri.protocol) ||
+      !uri.hostname ||
+      !uri.username ||
+      uri.hash ||
+      (uri.hostname !== "127.0.0.1" && !uri.password) ||
+      /\[YOUR[-_]PASSWORD\]/i.test(decodeURIComponent(uri.password))
+    )
+      throw new Error();
+    decodeURIComponent(uri.username);
+    decodeURIComponent(uri.pathname);
+  } catch {
+    throw new DatabaseConfigError("DB_URL_INVALID");
+  }
   // Keep TLS verification independent of connection string options.
   uri.search = "";
   const pool = new pg.Pool({
@@ -180,11 +202,16 @@ export default async function handler(req, res) {
         raw += part;
         if (raw.length > 16000) return send({}, 413);
       }
-      b = JSON.parse(raw);
+      try {
+        b = JSON.parse(raw);
+      } catch {
+        throw new InputError();
+      }
     }
+    if (!b || typeof b !== "object" || Array.isArray(b)) throw new InputError();
     const field = (k, max = 150) => {
       const v = typeof b[k] === "string" ? b[k].trim() : "";
-      if (!v || v.length > max) throw new TypeError(k);
+      if (!v || v.length > max) throw new InputError(k);
       return v;
     };
     const id = randomUUID();
@@ -232,8 +259,24 @@ export default async function handler(req, res) {
     }
     send({ id });
   } catch (e) {
-    if (e instanceof TypeError || e instanceof SyntaxError)
+    if (e instanceof InputError)
       return send({ error: "Provjeri unesena polja." }, 400);
-    send({ error: "Baza trenutačno nije dostupna." }, 503);
+    // Never log raw connection errors: they can include the entire URI.
+    const code =
+      e instanceof DatabaseConfigError
+        ? e.message
+        : e.code === "28P01"
+          ? "DB_AUTH"
+          : e.code === "42501"
+            ? "DB_PERMISSION"
+            : ["ENOTFOUND", "ETIMEDOUT", "ECONNREFUSED", "EAI_AGAIN"].includes(
+                  e.code,
+                )
+              ? "DB_NETWORK"
+              : /CERT|TLS|SELF_SIGNED/.test(e.code ?? "")
+                ? "DB_TLS"
+                : "PORTAL_UNAVAILABLE";
+    console.error("Portal:", code);
+    send({ error: "Baza trenutačno nije dostupna.", code }, 503);
   }
 }
