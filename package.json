@@ -8,13 +8,16 @@
     "build": "tsc -b && vite build",
     "test": "node tests/config.mjs && node tests/youtube.mjs && node tests/websub.mjs",
     "test:browser": "npm run test:portal",
-    "test:portal": "node tests/portal.mjs"
+    "test:portal": "node tests/portal.mjs",
+    "test:studio": "node tests/studio.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^6.0.0",
+    "@huggingface/transformers": "^3.8.1",
     "@libsql/client": "^0.18.0",
     "fast-xml-parser": "^5.12.2",
     "lucide-react": "^0.468.0",
+    "mediabunny": "^1.66.8",
     "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Headphones,
@@ -359,7 +359,10 @@ function Home() {
     </>
   );
 }
+const Studio = lazy(() => import("./studio/Studio"));
 function Admin() {
+  const [studio, showStudio] = useState(false);
+  const [opened, open] = useState(false);
   const [release, selectRelease] = useState(false);
   const [busy, wait] = useState(false);
   const [key, set] = useState(""),
@@ -409,99 +412,118 @@ function Admin() {
       ) : (
         <>
           <div className="actions">
-            <button onClick={() => update()}>Osvježi</button>
+            <button
+              aria-pressed={studio}
+              onClick={() => {
+                open(true);
+                showStudio(!studio);
+              }}
+            >
+              <AudioLines size={18} />
+              {studio ? "Natrag na portal" : "Studio"}
+            </button>
+            {!studio && <button onClick={() => update()}>Osvježi</button>}
             <button onClick={() => location.reload()}>Odjava</button>
           </div>
-          <div className="tabs">
-            <button
-              aria-pressed={!release}
-              onClick={() => {
-                selectRelease(false);
-                say("");
-              }}
-            >
-              <Newspaper size={18} /> Objave
-            </button>
-            <button
-              aria-pressed={release}
-              onClick={() => {
-                selectRelease(true);
-                say("");
-              }}
-            >
-              <CalendarDays size={18} /> Raspored
-            </button>
+          <div hidden={!studio}>
+            {opened && (
+              <Suspense fallback={<p>Učitavam Studio…</p>}>
+                <Studio compose={(body) => api(key, body)} />
+              </Suspense>
+            )}
           </div>
-          {[false, true].map((song) => (
-            <div key={String(song)} hidden={release !== song}>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const f = e.currentTarget,
-                    b = Object.fromEntries(new FormData(f));
-                  const when = new Date(String(b.date) || Date.now());
-                  if (!Number.isFinite(when.getTime()))
-                    return say("Provjeri datum i vrijeme.");
-                  wait(true);
-                  const ok = await update({
-                    ...b,
-                    kind: song ? "Događaj" : "Objava",
-                    date: when.toISOString(),
-                  });
-                  wait(false);
-                  if (ok) {
-                    f.reset();
-                    say(
-                      song
-                        ? "Pjesma je dodana u raspored."
-                        : when.getTime() > Date.now()
-                          ? "Objava je zakazana."
-                          : "Objava je objavljena.",
-                    );
-                  }
+          <div hidden={studio}>
+            <div className="tabs">
+              <button
+                aria-pressed={!release}
+                onClick={() => {
+                  selectRelease(false);
+                  say("");
                 }}
               >
-                <h3>
-                  {song ? "Najavi izlazak pjesme" : "Nova objava ili članak"}
-                </h3>
-                <label>
-                  {song ? "Naziv pjesme" : "Naslov"}
-                  <input name="title" required maxLength={150} />
-                </label>
-                <label>
-                  {song
-                    ? "Opis pjesme (neobavezno)"
-                    : "Tekst objave ili članka"}
-                  <textarea
-                    name="body"
-                    required={!song}
-                    rows={song ? 3 : 10}
-                    maxLength={song ? 5000 : 30000}
-                  />
-                </label>
-                <label>
-                  {song
-                    ? "Datum i vrijeme izlaska"
-                    : "Datum i vrijeme objave (prazno za odmah)"}
-                  <input type="datetime-local" name="date" required={song} />
-                </label>
-                <span>
-                  {song
-                    ? "Najava se odmah prikazuje u rasporedu i ostaje do izlaska pjesme."
-                    : "Za zakazivanje objave odaberi budući termin."}{" "}
-                  Vrijeme je lokalno (
-                  {Intl.DateTimeFormat().resolvedOptions().timeZone}).
-                </span>
-                <button disabled={busy}>
-                  {song ? "Dodaj u raspored" : "Spremi"}
-                </button>
-              </form>
+                <Newspaper size={18} /> Objave
+              </button>
+              <button
+                aria-pressed={release}
+                onClick={() => {
+                  selectRelease(true);
+                  say("");
+                }}
+              >
+                <CalendarDays size={18} /> Raspored
+              </button>
             </div>
-          ))}
+            {[false, true].map((song) => (
+              <div key={String(song)} hidden={release !== song}>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const f = e.currentTarget,
+                      b = Object.fromEntries(new FormData(f));
+                    const when = new Date(String(b.date) || Date.now());
+                    if (!Number.isFinite(when.getTime()))
+                      return say("Provjeri datum i vrijeme.");
+                    wait(true);
+                    const ok = await update({
+                      ...b,
+                      kind: song ? "Događaj" : "Objava",
+                      date: when.toISOString(),
+                    });
+                    wait(false);
+                    if (ok) {
+                      f.reset();
+                      say(
+                        song
+                          ? "Pjesma je dodana u raspored."
+                          : when.getTime() > Date.now()
+                            ? "Objava je zakazana."
+                            : "Objava je objavljena.",
+                      );
+                    }
+                  }}
+                >
+                  <h3>
+                    {song ? "Najavi izlazak pjesme" : "Nova objava ili članak"}
+                  </h3>
+                  <label>
+                    {song ? "Naziv pjesme" : "Naslov"}
+                    <input name="title" required maxLength={150} />
+                  </label>
+                  <label>
+                    {song
+                      ? "Opis pjesme (neobavezno)"
+                      : "Tekst objave ili članka"}
+                    <textarea
+                      name="body"
+                      required={!song}
+                      rows={song ? 3 : 10}
+                      maxLength={song ? 5000 : 30000}
+                    />
+                  </label>
+                  <label>
+                    {song
+                      ? "Datum i vrijeme izlaska"
+                      : "Datum i vrijeme objave (prazno za odmah)"}
+                    <input type="datetime-local" name="date" required={song} />
+                  </label>
+                  <span>
+                    {song
+                      ? "Najava se odmah prikazuje u rasporedu i ostaje do izlaska pjesme."
+                      : "Za zakazivanje objave odaberi budući termin."}{" "}
+                    Vrijeme je lokalno (
+                    {Intl.DateTimeFormat().resolvedOptions().timeZone}).
+                  </span>
+                  <button disabled={busy}>
+                    {song ? "Dodaj u raspored" : "Spremi"}
+                  </button>
+                </form>
+              </div>
+            ))}
+          </div>
         </>
       )}
-      <strong role="status">{note}</strong>
-      {data && (
+      {!studio && <strong role="status">{note}</strong>}
+      {data && !studio && (
         <div className="pair news">
           <section>
             <h2>{release ? "Raspored pjesama" : "Moje objave"}</h2>

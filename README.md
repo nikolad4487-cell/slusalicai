@@ -19,3 +19,14 @@ Pokreni `npm test`, `npm run build` i `npm run test:portal`. Test portala korist
 4. Nakon objave dodaj domenu u postavkama projekta i unesi DNS zapis koji Vercel prikaže kod upravitelja domene osc.hr. Provjeri HTTPS, `/api/portal` (connected treba biti true za uspješnu sinkronizaciju), probnu narudžbu i prijavu. Prije primanja stvarnih podataka dodaj podatke voditelja obrade, politiku privatnosti i rokove čuvanja te postavi ograničenja zahtjeva na hostingu.
 
 U administraciji datum prati lokalno vrijeme preglednika. Prazan datum objavljuje odmah. U kartici Objave možeš pisati i zakazivati članke. U kartici Raspored upiši naziv pjesme i budući termin izlaska. Najava je javna do tog termina. Raspored ne zakazuje video na YouTubeu. Otvorena početna stranica osvježava se svakih 15 sekundi. Za nove poruke u administraciji pritisni Osvježi. Odgovor pošalji klikom na e-mail. Narudžba pokreće dogovor o izradi, bez naplate i automatskog slanja e-maila.
+
+## Privatni Studio
+
+Prijavi se na `/admin` i otvori Studio. Zahtjev za skladanje prolazi istu poslužiteljsku provjeru kao objave. Javni `/studio` i dalje vodi na početnu stranicu. Studio nema plaćeni glazbeni API. Opis i tekst obrađuje poslužitelj aplikacije bez upisa u bazu. Snimke, generirani zvuk i video ostaju u pregledniku. Preuzmi rezultate prije osvježavanja ili odjave.
+
+- Nova skladba koristi mali neuronski model za odabir tonova. Težine se mogu ponovno izraditi naredbom `python3 scripts/train-melody.py` uz NumPy. Model uči na sintetičkim primjerima. Odabir stila, tempa i raspoloženja koristi ključne riječi iz opisa. Pratnja i vokal su sintetizirani. Izgovor je eksperimentalan, robotski i prilagođen hrvatskim samoglasnicima. Bez teksta nastaje instrumental.
+- Za vokal preko vlastite podloge zadaj tempo i tonalitet. Slogovi prate cijelu duljinu podloge bez prepoznavanja akorda ili izdvajanja starog vokala.
+- Za gotovu snimku odaberi zadržavanje originala. Opcionalni Whisper preuzima se iz Hugging Facea u preglednik i prepoznaje riječi u odsječcima po 25 sekundi. Pjevanje i glasna pratnja mogu smanjiti točnost. Moguće je rasporediti vlastiti tekst približno i ispraviti sekunde i tekst.
+- WAV za novu glazbu, SRT za titlove i WebM za video s titlovima ili bez njih. Za WebM koristi aktualni Chrome na računalu preko HTTPS-a s podrškom za WebCodecs VP9 i Opus. Najdulje trajanje je deset minuta i izvoz se odvija u memoriji.
+
+Pokreni `npm run test:studio` za provjeru prijave, generiranja, prijenosa i titlova. Za provjeru cijelog izvoza pokreni `EXPORT_TEST=1 npm run test:studio`.

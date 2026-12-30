@@ -1,3 +1,4 @@
+import { compose } from "../server/compose.js";
 import { subscribe, webhook, saveVideo } from "../server/websub.js";
 import pg from "pg";
 import { X509Certificate } from "node:crypto";
@@ -325,6 +326,30 @@ export default async function handler(req, res) {
       if (!v || v.length > max) throw new InputError(k);
       return v;
     };
+    if (b.action === "compose") {
+      if (!admin) return send({ error: "Prijavi se kao administrator." }, 401);
+      const { tempo, tonic, backing, lyrics } = b;
+      if (
+        typeof lyrics !== "string" ||
+        lyrics.length > 5000 ||
+        !Number.isInteger(tempo) ||
+        (tempo !== 0 && (tempo < 60 || tempo > 180)) ||
+        !Number.isInteger(tonic) ||
+        tonic < 48 ||
+        tonic > 59 ||
+        !Number.isFinite(backing) ||
+        backing < 0 ||
+        backing > 600 ||
+        (backing > 0 && !lyrics.trim())
+      )
+        throw new InputError();
+      const prompt = field("prompt", 600);
+      try {
+        return send(compose({ prompt, lyrics, tempo, tonic, backing }));
+      } catch (e) {
+        return send({ error: e.message }, 400);
+      }
+    }
     const id = randomUUID();
     if (!admin) {
       const kind = field("kind"),
