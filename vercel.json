@@ -4,12 +4,15 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/studio",
-      "destination": "/index.html"
-    },
-    {
       "source": "/admin",
       "destination": "/index.html"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/studio/:path*",
+      "destination": "/",
+      "permanent": false
     }
   ]
 }

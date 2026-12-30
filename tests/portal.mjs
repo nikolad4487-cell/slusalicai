@@ -36,7 +36,9 @@ try {
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => console.error(e));
   await page.route("https://i.ytimg.com/**", (r) => r.abort());
-  await page.goto(base);
+  await page.goto(base + "/studio");
+  await page.waitForURL(base + "/");
+  assert.equal(await page.locator('a[href^="/studio"]').count(), 0);
   await page.route("https://www.youtube-nocookie.com/**", (r) =>
     r.fulfill({ body: "Player" }),
   );

@@ -190,7 +190,7 @@ function Home() {
         <section className="hero">
           <div>
             <small>
-              <AudioLines /> AI glazbeni studio
+              <AudioLines /> AI glazba po narudžbi
             </small>
             <h1>
               Tvoja priča.
@@ -455,7 +455,7 @@ createRoot(document.getElementById("root")!).render(
     </header>
     {admin ? <Admin /> : <Home />}
     <footer>
-      © Slušalica AI <a href="/studio">Video studio</a>
+      © Slušalica AI
       <a href="/admin">Administracija</a>
     </footer>
   </>,

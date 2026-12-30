@@ -1,22 +1,19 @@
 {
-  "name": "slusalica-ai-studio",
+  "name": "slusalicai",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
-    "test": "vitest run",
-    "test:browser": "node tests/browser.mjs",
+    "test": "node tests/config.mjs && node tests/youtube.mjs",
+    "test:browser": "npm run test:portal",
     "test:portal": "node tests/portal.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^6.0.0",
-    "@huggingface/transformers": "^3.8.1",
     "@libsql/client": "^0.18.0",
     "fast-xml-parser": "^5.12.2",
-    "fix-webm-duration": "^1.0.6",
-    "idb": "^8.0.3",
     "lucide-react": "^0.468.0",
     "pg": "^8.23.1",
     "react": "^19.2.0",
@@ -28,8 +25,7 @@
     "@vitejs/plugin-react": "^5.1.0",
     "playwright": "^1.65.0",
     "typescript": "~5.9.3",
-    "vite": "^7.2.2",
-    "vitest": "^3.2.4"
+    "vite": "^7.2.2"
   },
   "engines": {
     "node": ">=22.12.0"

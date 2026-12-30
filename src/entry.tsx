@@ -1,2 +1,5 @@
-if (location.pathname.startsWith("/studio")) import("./main");
-else import("./Portal");
+if (/^\/studio(?:\/|$)/.test(location.pathname)) {
+  location.replace("/");
+} else {
+  import("./Portal");
+}
