@@ -1,3 +1,22 @@
+# Slušalica AI
+
+Portal je na `/`, administracija na `/admin`, a postojeći lokalni video studio na `/studio`.
+
+## Lokalni portal
+
+Koristi Node.js 24 i `npm ci`. Za pristup administraciji u lokalnom `.env.local` postavi `ADMIN_PASSWORD` na dugu nasumičnu lozinku (npr. generiranu naredbom `openssl rand -hex 32`). Ponovno pokreni `npm run dev`. Bez lozinke prijava je zatvorena. Lozinku ne stavljaj u Git ili varijable s prefiksom VITE_. Lokalni poslužitelj automatski stvara bazu `~/.slusalicai.db`. Ne objavljuj razvojni poslužitelj na internetu.
+
+Pokreni `npm test`, `npm run build` i `npm run test:portal`. Test portala koristi zasebnu memorijsku bazu, testni YouTube feed, Chromium i port 5193. Uz pokrenuti razvojni poslužitelj pokreni i `npm run test:browser` za studio.
+
+## Objava na slusalicai.osc.hr
+
+1. Uvezi repozitorij u Vercel kao Vite projekt s Node.js 24. Uključi funkciju `api/portal.js` iz repozitorija. Sam statički sadržaj iz dist nije dovoljan.
+2. Stvori trajnu Turso bazu i u postavkama projekta spremi `TURSO_DATABASE_URL` (libsql URL), `TURSO_AUTH_TOKEN` i `ADMIN_PASSWORD`. Za testne objave koristi zasebnu bazu i lozinku. Tablice nastaju pri prvom zahtjevu.
+3. Preporučeno je postaviti `YOUTUBE_CHANNEL_ID` na ID iz naprednih postavki kanala @SlusalicaAI (24 znaka, počinje s UC). Bez njega poslužitelj pokušava pronaći ID na javnoj stranici kanala. Kad netko otvori portal, poslužitelj provjerava YouTube RSS najviše jednom u pet minuta. Posjetitelji vide do 12 najnovijih spremljenih poveznica. Ako YouTube nije dostupan, ostaju prethodni rezultati ili poveznica na kanal. Uklonjeni videi ne brišu se automatski iz baze.
+4. Nakon objave dodaj domenu u postavkama projekta i unesi DNS zapis koji Vercel prikaže kod upravitelja domene osc.hr. Provjeri HTTPS, `/api/portal` (connected treba biti true za uspješnu sinkronizaciju), probnu narudžbu i prijavu. Prije primanja stvarnih podataka dodaj podatke voditelja obrade, politiku privatnosti i rokove čuvanja te postavi ograničenja zahtjeva na hostingu.
+
+U administraciji datum prati lokalno vrijeme preglednika. Prazan datum objavljuje odmah. Za događaj izaberi budući termin. Otvorena početna stranica osvježava se svakih 30 sekundi. Za nove poruke u administraciji pritisni Osvježi. Odgovor pošalji klikom na e-mail. Narudžba pokreće dogovor o izradi, bez naplate i automatskog slanja e-maila.
+
 # Slušalica AI Studio
 
 Besplatan lokalni uređivač titlova i lyric videa. React + TypeScript + Vite, bez prijave, backenda i plaćenih API-ja. Hrvatsko sučelje i dva uređivača s dijeljenim vremenskim oznakama.

@@ -1,3 +1,21 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-export default defineConfig({ plugins: [react()], worker: { format: "es" } });
+import handler from "./api/portal.js";
+function portal(server: Pick<ViteDevServer, "middlewares" | "config">) {
+  Object.assign(
+    process.env,
+    loadEnv(server.config?.mode ?? "development", process.cwd(), [
+      "ADMIN_PASSWORD",
+      "TURSO_",
+      "YOUTUBE_CHANNEL_ID",
+    ]),
+  );
+  server.middlewares.use("/api/portal", handler);
+}
+export default defineConfig({
+  plugins: [
+    react(),
+    { name: "portal", configureServer: portal, configurePreviewServer: portal },
+  ],
+  worker: { format: "es" },
+});

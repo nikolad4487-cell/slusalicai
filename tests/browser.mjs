@@ -13,7 +13,7 @@ const page = await browser.newPage({
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 try {
-  await page.goto(process.env.APP_URL || "http://localhost:5173");
+  await page.goto(process.env.APP_URL || "http://localhost:5173/studio");
   await page.screenshot({ path: "/tmp/slusalica-desktop.png", fullPage: true });
   const wav = Buffer.alloc(44 + 16000 * 2 * 4);
   wav.write("RIFF");

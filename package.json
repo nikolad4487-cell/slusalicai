@@ -7,10 +7,14 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
     "test": "vitest run",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "test:portal": "node tests/portal.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "^6.0.0",
     "@huggingface/transformers": "^3.8.1",
+    "@libsql/client": "^0.18.0",
+    "fast-xml-parser": "^5.12.2",
     "fix-webm-duration": "^1.0.6",
     "idb": "^8.0.3",
     "lucide-react": "^0.468.0",

@@ -1,0 +1,187 @@
+import { createClient } from "@libsql/client";
+import { XMLParser } from "fast-xml-parser";
+import { timingSafeEqual, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+
+let db, refreshing;
+async function database() {
+  if (db) return db;
+  const url = process.env.TURSO_DATABASE_URL;
+  if (!url && process.env.VERCEL) throw Error("Missing database");
+  const client = createClient({
+    url: url || "file:" + homedir() + "/.slusalicai.db",
+    authToken: process.env.TURSO_AUTH_TOKEN,
+  });
+  await client.batch([
+    "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp INTEGER)",
+    "CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,kind TEXT,name TEXT,email TEXT,body TEXT,stamp INTEGER,done INTEGER DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY,title TEXT,stamp INTEGER)",
+    "CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY,stamp INTEGER,ok INTEGER)",
+  ]);
+  return (db = client);
+}
+async function read(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
+  if (!r.ok) throw Error("YouTube " + r.status);
+  return r.text();
+}
+async function sync(sql) {
+  const last = (await sql.execute("SELECT * FROM sync WHERE id=1")).rows[0];
+  if (last && Date.now() - last.stamp < 300000) return !!last.ok;
+  let ok = 0;
+  try {
+    const id =
+      process.env.YOUTUBE_CHANNEL_ID ||
+      (await read("https://www.youtube.com/@SlusalicaAI")).match(
+        /(?:channel_id=|"externalId":"|itemprop="channelId" content=")(UC[\w-]{22})/,
+      )?.[1];
+    if (!/^UC[\w-]{22}$/.test(id)) throw Error("Channel ID");
+    const xml = await read(
+      "https://www.youtube.com/feeds/videos.xml?channel_id=" + id,
+    );
+    const feed = new XMLParser({ parseTagValue: false }).parse(xml).feed;
+    if (feed["yt:channelId"] !== id) throw Error("Wrong feed");
+    const rows = [feed.entry ?? []]
+      .flat()
+      .filter(
+        (e) =>
+          /^[\w-]{11}$/.test(e["yt:videoId"]) &&
+          e.title &&
+          Date.parse(e.published),
+      );
+    if (rows.length)
+      await sql.batch(
+        rows.map((e) => ({
+          sql: "INSERT OR REPLACE INTO videos VALUES(?,?,?)",
+          args: [e["yt:videoId"], e.title, Date.parse(e.published)],
+        })),
+      );
+    ok = 1;
+  } catch {
+    console.warn("YouTube feed unavailable");
+  }
+  await sql.execute({
+    sql: "INSERT OR REPLACE INTO sync VALUES(1,?,?)",
+    args: [Date.now(), ok],
+  });
+  return !!ok;
+}
+export default async function handler(req, res) {
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "no-store");
+  function send(data, status = 200) {
+    res.statusCode = status;
+    res.end(JSON.stringify(data));
+  }
+  try {
+    if (req.method !== "GET" && req.method !== "POST") return send({}, 405);
+    const admin = !!req.headers.authorization;
+    if (admin) {
+      const key = process.env.ADMIN_PASSWORD;
+      const token = Buffer.from(req.headers.authorization);
+      const expected = Buffer.from("Bearer " + key);
+      if (
+        !key ||
+        token.length !== expected.length ||
+        !timingSafeEqual(token, expected)
+      )
+        return send(
+          {
+            error: "Provjeri administratorsku lozinku i postavke poslužitelja.",
+          },
+          401,
+        );
+    }
+    const sql = await database();
+    const run = (sqlText, ...args) => sql.execute({ sql: sqlText, args });
+    const now = Date.now();
+    if (req.method === "GET") {
+      if (admin)
+        return send({
+          items: (await run("SELECT * FROM items ORDER BY stamp DESC")).rows,
+          inbox: (await run("SELECT * FROM inbox ORDER BY stamp DESC")).rows,
+        });
+      refreshing ??= sync(sql).finally(() => {
+        refreshing = null;
+      });
+      const connected = await refreshing;
+      return send({
+        connected,
+        items: (
+          await run(
+            "SELECT * FROM items WHERE (kind='Objava' AND stamp<=?) OR (kind='Događaj' AND stamp>=?) ORDER BY stamp DESC",
+            now,
+            now,
+          )
+        ).rows,
+        videos: (await run("SELECT * FROM videos ORDER BY stamp DESC LIMIT 12"))
+          .rows,
+      });
+    }
+    if (!req.headers["content-type"]?.startsWith("application/json"))
+      return send({}, 415);
+    let b = req.body;
+    if (!b) {
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const part of req) {
+        raw += part;
+        if (raw.length > 16000) return send({}, 413);
+      }
+      b = JSON.parse(raw);
+    }
+    const field = (k, max = 150) => {
+      const v = typeof b[k] === "string" ? b[k].trim() : "";
+      if (!v || v.length > max) throw new TypeError(k);
+      return v;
+    };
+    const id = randomUUID();
+    if (!admin) {
+      const kind = field("kind"),
+        email = field("email", 254);
+      if (
+        !["Narudžba", "Upit", "Zahtjev"].includes(kind) ||
+        !/^\S+@\S+\.\S+$/.test(email)
+      )
+        return send({ error: "Provjeri vrstu poruke i e-mail." }, 400);
+      const result = await run(
+        "INSERT INTO inbox(id,kind,name,email,body,stamp) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM inbox WHERE email=? AND stamp>?)<5",
+        id,
+        kind,
+        field("name"),
+        email,
+        field("body", 5000),
+        now,
+        email,
+        now - 600000,
+      );
+      if (!result.rowsAffected)
+        return send({ error: "Previše poruka. Pokušaj za deset minuta." }, 429);
+    } else if (b.action === "done")
+      await run("UPDATE inbox SET done=1-done WHERE id=?", field("id"));
+    else if (b.action === "delete")
+      await run("DELETE FROM items WHERE id=?", field("id"));
+    else {
+      if (b.kind === "Događaj" && Date.parse(b.date) <= now)
+        return send({ error: "Odaberi budući termin događaja." }, 400);
+      if (
+        !["Objava", "Događaj"].includes(b.kind) ||
+        !Number.isFinite(Date.parse(b.date))
+      )
+        return send({ error: "Provjeri datum i vrstu." }, 400);
+      await run(
+        "INSERT INTO items VALUES(?,?,?,?,?)",
+        id,
+        b.kind,
+        field("title"),
+        field("body", 5000),
+        Date.parse(b.date),
+      );
+    }
+    send({ id });
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof SyntaxError)
+      return send({ error: "Provjeri unesena polja." }, 400);
+    send({ error: "Baza trenutačno nije dostupna." }, 503);
+  }
+}
