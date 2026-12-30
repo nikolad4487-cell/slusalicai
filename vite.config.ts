@@ -6,7 +6,7 @@ function portal(server: Pick<ViteDevServer, "middlewares" | "config">) {
     process.env,
     loadEnv(server.config?.mode ?? "development", process.cwd(), [
       "ADMIN_PASSWORD",
-      "TURSO_",
+      "SUPABASE_DB_URL",
       "YOUTUBE_CHANNEL_ID",
     ]),
   );

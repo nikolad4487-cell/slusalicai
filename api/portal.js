@@ -1,24 +1,76 @@
+import pg from "pg";
 import { createClient } from "@libsql/client";
 import { XMLParser } from "fast-xml-parser";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
 let db, refreshing;
-async function database() {
-  if (db) return db;
-  const url = process.env.TURSO_DATABASE_URL;
-  if (!url && process.env.VERCEL) throw Error("Missing database");
-  const client = createClient({
-    url: url || "file:" + homedir() + "/.slusalicai.db",
-    authToken: process.env.TURSO_AUTH_TOKEN,
+const tables = [
+  "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
+  "inbox(id TEXT PRIMARY KEY,kind TEXT,name TEXT,email TEXT,body TEXT,stamp BIGINT,done INTEGER DEFAULT 0)",
+  "videos(id TEXT PRIMARY KEY,title TEXT,stamp BIGINT)",
+  "sync(id INTEGER PRIMARY KEY,stamp BIGINT,ok INTEGER)",
+];
+async function connect() {
+  const url = process.env.SUPABASE_DB_URL;
+  if (!url) {
+    if (process.env.VERCEL) throw Error("Missing SUPABASE_DB_URL");
+    const local = createClient({
+      url:
+        process.env.PORTAL_TEST_MEMORY === "1"
+          ? "file::memory:"
+          : "file:" + homedir() + "/.slusalicai.db",
+    });
+    await local.batch(tables.map((t) => "CREATE TABLE IF NOT EXISTS " + t));
+    return local;
+  }
+  const uri = new URL(url);
+  // Keep TLS verification independent of connection string options.
+  uri.search = "";
+  const pool = new pg.Pool({
+    connectionString: uri.href,
+    max: 3,
+    connectionTimeoutMillis: 8000,
+    allowExitOnIdle: true,
+    ssl: uri.hostname === "127.0.0.1" ? false : { rejectUnauthorized: true },
   });
-  await client.batch([
-    "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp INTEGER)",
-    "CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,kind TEXT,name TEXT,email TEXT,body TEXT,stamp INTEGER,done INTEGER DEFAULT 0)",
-    "CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY,title TEXT,stamp INTEGER)",
-    "CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY,stamp INTEGER,ok INTEGER)",
-  ]);
-  return (db = client);
+  try {
+    await pool.query(
+      [
+        "BEGIN",
+        "SELECT pg_advisory_xact_lock(284521677)",
+        "CREATE SCHEMA IF NOT EXISTS slusalicai",
+        "REVOKE ALL ON SCHEMA slusalicai FROM PUBLIC",
+        ...tables.map((t) => "CREATE TABLE IF NOT EXISTS slusalicai." + t),
+        "COMMIT",
+      ].join(";"),
+    );
+  } catch (e) {
+    await pool.end();
+    throw e;
+  }
+  async function execute(statement) {
+    const { sql, args = [] } =
+      typeof statement === "string" ? { sql: statement } : statement;
+    let i = 0;
+    const query = sql
+      .replace(/\b(items|inbox|videos|sync)\b/g, "slusalicai.$1")
+      .replace(/\?/g, () => "$" + ++i);
+    const result = await pool.query(query, args);
+    for (const row of result.rows)
+      if (row.stamp != null) row.stamp = Number(row.stamp);
+    return { rows: result.rows, rowsAffected: result.rowCount };
+  }
+  return {
+    execute,
+    batch: (statements) => Promise.all(statements.map(execute)),
+  };
+}
+function database() {
+  return (db ??= connect().catch((e) => {
+    db = undefined;
+    throw e;
+  }));
 }
 async function read(url) {
   const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
@@ -52,7 +104,7 @@ async function sync(sql) {
     if (rows.length)
       await sql.batch(
         rows.map((e) => ({
-          sql: "INSERT OR REPLACE INTO videos VALUES(?,?,?)",
+          sql: "INSERT INTO videos VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,stamp=excluded.stamp",
           args: [e["yt:videoId"], e.title, Date.parse(e.published)],
         })),
       );
@@ -61,7 +113,7 @@ async function sync(sql) {
     console.warn("YouTube feed unavailable");
   }
   await sql.execute({
-    sql: "INSERT OR REPLACE INTO sync VALUES(1,?,?)",
+    sql: "INSERT INTO sync VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,ok=excluded.ok",
     args: [Date.now(), ok],
   });
   return !!ok;

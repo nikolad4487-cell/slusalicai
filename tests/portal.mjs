@@ -3,7 +3,10 @@ import { chromium } from "playwright";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 process.env.ADMIN_PASSWORD = randomUUID();
-process.env.TURSO_DATABASE_URL = "file::memory:";
+process.env.PORTAL_TEST_MEMORY = "1";
+process.env.SUPABASE_DB_URL = process.env.TEST_PG_PORT
+  ? `postgresql://postgres@127.0.0.1:${Number(process.env.TEST_PG_PORT)}/postgres`
+  : "";
 const native = global.fetch;
 const channel = "UC" + "a".repeat(22);
 delete process.env.YOUTUBE_CHANNEL_ID;
