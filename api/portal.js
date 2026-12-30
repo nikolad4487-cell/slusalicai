@@ -1,3 +1,4 @@
+import { subscribe, webhook, saveVideo } from "../server/websub.js";
 import pg from "pg";
 import { X509Certificate } from "node:crypto";
 import { createClient } from "@libsql/client";
@@ -10,6 +11,7 @@ class DatabaseConfigError extends Error {}
 
 let db, refreshing;
 const tables = [
+  "subscriptions(channel TEXT PRIMARY KEY,secret TEXT,renew BIGINT,expires BIGINT)",
   "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
   "inbox(id TEXT PRIMARY KEY,kind TEXT,name TEXT,email TEXT,body TEXT,stamp BIGINT,done INTEGER DEFAULT 0)",
   "videos(id TEXT PRIMARY KEY,title TEXT,stamp BIGINT)",
@@ -89,7 +91,7 @@ async function connect() {
       typeof statement === "string" ? { sql: statement } : statement;
     let i = 0;
     const query = sql
-      .replace(/\b(items|inbox|videos|sync)\b/g, "slusalicai.$1")
+      .replace(/\b(items|inbox|videos|sync|subscriptions)\b/g, "slusalicai.$1")
       .replace(/\?/g, () => "$" + ++i);
     const result = await pool.query(query, args);
     for (const row of result.rows)
@@ -128,14 +130,15 @@ const statuses = [
   "API_429",
 ];
 const connected = (status) => ["OK", "API_OK", "RSS_FALLBACK"].includes(status);
-async function sync(sql) {
+async function sync(sql, force = false) {
   const key = process.env.YOUTUBE_API_KEY?.trim();
   const channel = process.env.YOUTUBE_CHANNEL_ID;
   const last = (await sql.execute("SELECT * FROM sync WHERE id=1")).rows[0];
   if (
+    !force &&
     last &&
     !(key && last.ok === 1) &&
-    Date.now() - last.stamp < (connected(statuses[last.ok]) ? 300000 : 60000)
+    Date.now() - last.stamp < 30000
   )
     return statuses[last.ok] ?? "UNAVAILABLE";
   let status = "OK";
@@ -161,7 +164,7 @@ async function sync(sql) {
     if (rows.length)
       await sql.batch(
         rows.map((e) => ({
-          sql: "INSERT INTO videos VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,stamp=excluded.stamp",
+          sql: saveVideo,
           args: [e["yt:videoId"], e.title, Date.parse(e.published)],
         })),
       );
@@ -191,7 +194,21 @@ export default async function handler(req, res) {
   }
   try {
     if (req.method !== "GET" && req.method !== "POST") return send({}, 405);
-    const admin = !!req.headers.authorization;
+    const params = new URL(req.url || "/", "https://localhost").searchParams;
+    const channel = process.env.YOUTUBE_CHANNEL_ID?.trim().replace(
+      /^(['"])(.*)\1$/,
+      "$2",
+    );
+    if (params.get("websub") === "1") {
+      if (!channel) return send({}, 404);
+      const db = await database();
+      return await webhook(req, res, params, db, channel, () => sync(db, true));
+    }
+    const cron =
+      process.env.CRON_SECRET &&
+      req.method === "GET" &&
+      req.headers.authorization === "Bearer " + process.env.CRON_SECRET;
+    const admin = !cron && !!req.headers.authorization;
     if (admin) {
       const key = process.env.ADMIN_PASSWORD;
       const token = Buffer.from(req.headers.authorization);
@@ -217,12 +234,16 @@ export default async function handler(req, res) {
           items: (await run("SELECT * FROM items ORDER BY stamp DESC")).rows,
           inbox: (await run("SELECT * FROM inbox ORDER BY stamp DESC")).rows,
         });
-      refreshing ??= sync(sql).finally(() => {
+      refreshing ??= Promise.all([
+        sync(sql),
+        subscribe(sql, channel).catch(() => "ERROR"),
+      ]).finally(() => {
         refreshing = null;
       });
-      const youtube = await refreshing;
+      const [youtube, notifications] = await refreshing;
       return send({
         connected: connected(youtube),
+        notifications,
         youtube,
         items: (
           await run(

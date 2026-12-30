@@ -14,5 +14,11 @@
       "destination": "/",
       "permanent": false
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/portal",
+      "schedule": "0 4 * * *"
+    }
   ]
 }

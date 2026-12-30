@@ -176,7 +176,7 @@ function Home() {
         })
         .catch(() => fail(true));
     refresh();
-    const id = setInterval(refresh, 30000);
+    const id = setInterval(refresh, 15000);
     return () => clearInterval(id);
   }, []);
   const empty = failed
