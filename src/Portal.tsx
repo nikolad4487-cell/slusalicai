@@ -163,6 +163,40 @@ function Contact() {
     </section>
   );
 }
+function PostText({ body }: { body: string }) {
+  const [open, toggle] = useState(false);
+  const long = body.length > 320;
+  return (
+    <>
+      <p>{long && !open ? body.slice(0, 320).trimEnd() + "…" : body}</p>
+      {long && (
+        <button
+          className="readMore"
+          aria-expanded={open}
+          onClick={() => toggle(!open)}
+        >
+          {open ? "Prikaži manje" : "Pročitaj više"}
+        </button>
+      )}
+    </>
+  );
+}
+function Release({ item }: { item: Item }) {
+  const day = new Date(item.stamp);
+  return (
+    <article className="release">
+      <div className="calendar">
+        <b>{day.getDate()}</b>
+        {day.toLocaleDateString("hr-HR", { month: "short" })}
+      </div>
+      <div>
+        <time dateTime={day.toISOString()}>{date(item.stamp)}</time>
+        <h3>{item.title}</h3>
+        {item.body && <p>{item.body}</p>}
+      </div>
+    </article>
+  );
+}
 function Home() {
   const [playing, play] = useState<Item | null>(null);
   const [data, set] = useState<Data>(),
@@ -294,21 +328,25 @@ function Home() {
               <section key={k} id={i ? "raspored" : "objave"}>
                 <h2>
                   {i ? <CalendarDays /> : <Newspaper />}
-                  {i ? "Raspored" : "Objave"}
+                  {i ? "Raspored izlazaka" : "Objave"}
                 </h2>
                 {items.length ? (
-                  items.map((t) => (
-                    <article key={t.id}>
-                      <time>{date(t.stamp)}</time>
-                      <h3>{t.title}</h3>
-                      <p>{t.body}</p>
-                    </article>
-                  ))
+                  items.map((t) =>
+                    i ? (
+                      <Release key={t.id} item={t} />
+                    ) : (
+                      <article key={t.id}>
+                        <time>{date(t.stamp)}</time>
+                        <h3>{t.title}</h3>
+                        <PostText body={t.body} />
+                      </article>
+                    ),
+                  )
                 ) : (
                   <p>
                     {empty ||
                       (i
-                        ? "Trenutačno nema najavljenih događaja."
+                        ? "Još nema najavljenih pjesama."
                         : "Još nema objava.")}
                   </p>
                 )}
@@ -322,9 +360,20 @@ function Home() {
   );
 }
 function Admin() {
+  const [release, selectRelease] = useState(false);
+  const [busy, wait] = useState(false);
   const [key, set] = useState(""),
     [data, load] = useState<Data>(),
     [note, say] = useState("");
+  const entries =
+    data?.items.filter((t) => t.kind === (release ? "Događaj" : "Objava")) ||
+    [];
+  if (release)
+    entries.sort(
+      (a, b) =>
+        Number(a.stamp < Date.now()) - Number(b.stamp < Date.now()) ||
+        a.stamp - b.stamp,
+    );
   async function update(payload?: object) {
     try {
       if (payload) await api(key, payload);
@@ -363,56 +412,114 @@ function Admin() {
             <button onClick={() => update()}>Osvježi</button>
             <button onClick={() => location.reload()}>Odjava</button>
           </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const f = e.currentTarget,
-                b = Object.fromEntries(new FormData(f));
-              if (
-                await update({
-                  ...b,
-                  date: new Date(String(b.date) || Date.now()).toISOString(),
-                })
-              )
-                f.reset();
-            }}
-          >
-            <label>
-              Vrsta
-              <select name="kind">
-                <option>Objava</option>
-                <option>Događaj</option>
-              </select>
-            </label>
-            <label>
-              Naslov
-              <input name="title" required maxLength={150} />
-            </label>
-            <label>
-              Tekst
-              <textarea name="body" required maxLength={5000} />
-            </label>
-            <label>
-              Datum i vrijeme (lokalno, prazno za odmah)
-              <input type="datetime-local" name="date" />
-            </label>
-            <span>
-              Događaj je vidljiv do termina. Objava postaje vidljiva od termina.
-            </span>
-            <button>Spremi</button>
-          </form>
+          <div className="tabs">
+            <button
+              aria-pressed={!release}
+              onClick={() => {
+                selectRelease(false);
+                say("");
+              }}
+            >
+              <Newspaper size={18} /> Objave
+            </button>
+            <button
+              aria-pressed={release}
+              onClick={() => {
+                selectRelease(true);
+                say("");
+              }}
+            >
+              <CalendarDays size={18} /> Raspored
+            </button>
+          </div>
+          {[false, true].map((song) => (
+            <div key={String(song)} hidden={release !== song}>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const f = e.currentTarget,
+                    b = Object.fromEntries(new FormData(f));
+                  const when = new Date(String(b.date) || Date.now());
+                  if (!Number.isFinite(when.getTime()))
+                    return say("Provjeri datum i vrijeme.");
+                  wait(true);
+                  const ok = await update({
+                    ...b,
+                    kind: song ? "Događaj" : "Objava",
+                    date: when.toISOString(),
+                  });
+                  wait(false);
+                  if (ok) {
+                    f.reset();
+                    say(
+                      song
+                        ? "Pjesma je dodana u raspored."
+                        : when.getTime() > Date.now()
+                          ? "Objava je zakazana."
+                          : "Objava je objavljena.",
+                    );
+                  }
+                }}
+              >
+                <h3>
+                  {song ? "Najavi izlazak pjesme" : "Nova objava ili članak"}
+                </h3>
+                <label>
+                  {song ? "Naziv pjesme" : "Naslov"}
+                  <input name="title" required maxLength={150} />
+                </label>
+                <label>
+                  {song
+                    ? "Opis pjesme (neobavezno)"
+                    : "Tekst objave ili članka"}
+                  <textarea
+                    name="body"
+                    required={!song}
+                    rows={song ? 3 : 10}
+                    maxLength={song ? 5000 : 30000}
+                  />
+                </label>
+                <label>
+                  {song
+                    ? "Datum i vrijeme izlaska"
+                    : "Datum i vrijeme objave (prazno za odmah)"}
+                  <input type="datetime-local" name="date" required={song} />
+                </label>
+                <span>
+                  {song
+                    ? "Najava se odmah prikazuje u rasporedu i ostaje do izlaska pjesme."
+                    : "Za zakazivanje objave odaberi budući termin."}{" "}
+                  Vrijeme je lokalno (
+                  {Intl.DateTimeFormat().resolvedOptions().timeZone}).
+                </span>
+                <button disabled={busy}>
+                  {song ? "Dodaj u raspored" : "Spremi"}
+                </button>
+              </form>
+            </div>
+          ))}
         </>
       )}
       <strong role="status">{note}</strong>
       {data && (
         <div className="pair news">
           <section>
-            <h2>Plan objava</h2>
-            {data.items.map((t) => (
+            <h2>{release ? "Raspored pjesama" : "Moje objave"}</h2>
+            {!entries.length && (
+              <p>{release ? "Nema najavljenih pjesama." : "Nema objava."}</p>
+            )}
+            {entries.map((t) => (
               <article key={t.id}>
-                {t.kind} · {date(t.stamp)}
+                {release
+                  ? t.stamp > Date.now()
+                    ? "Najavljeno"
+                    : "Termin prošao"
+                  : t.stamp > Date.now()
+                    ? "Zakazano"
+                    : "Objavljeno"}{" "}
+                · {date(t.stamp)}
                 <h3>{t.title}</h3>
-                <p>{t.body}</p>
+                {t.body && <PostText body={t.body} />}
                 <button
                   onClick={() =>
                     confirm("Izbrisati?") &&

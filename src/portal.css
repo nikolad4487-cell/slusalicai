@@ -398,3 +398,46 @@ footer a:first-child {
 .player a {
   margin-top: 12px;
 }
+.release {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+.release > div:last-child {
+  min-width: 0;
+}
+.release h3,
+.release p {
+  margin: 6px 0;
+}
+.calendar {
+  background: #ffeadf;
+  border-radius: 14px;
+  min-width: 65px;
+  text-align: center;
+  padding: 10px;
+  font-weight: 800;
+  font-size: 13px;
+  text-transform: uppercase;
+  color: #ac370b;
+}
+.calendar b {
+  display: block;
+  font-size: 26px;
+  line-height: 1.2;
+}
+.readMore,
+.readMore:hover {
+  background: none;
+  color: #b43c0e;
+  padding: 4px 0;
+}
+.readMore:hover {
+  text-decoration: underline;
+}
+.admin form h3 {
+  margin: 0;
+}
+.admin form textarea {
+  line-height: 1.6;
+}

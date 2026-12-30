@@ -64,8 +64,8 @@ try {
   await page.fill("[type=password]", process.env.ADMIN_PASSWORD);
   await page.click("button");
   await page.getByText(/Testna pjesma/).waitFor();
-  await page.fill("[name=title]", "Novost");
-  await page.fill("[name=body]", "Tekst");
+  await page.fill("[name=title]:visible", "Novost");
+  await page.fill("[name=body]:visible", "Tekst ".repeat(1000) + "Kraj članka");
   await page.getByText("Spremi", { exact: true }).click();
   await page.getByText("Novost").waitFor();
   const url = base + "/api/portal";
@@ -92,6 +92,31 @@ try {
   assert.equal(data.videos.length, 1);
   await new Promise((r) => setTimeout(r, 1400));
   assert.equal((await get()).items.length, 3);
+  await page.getByRole("button", { name: "Raspored", exact: true }).click();
+  await page.getByLabel("Naziv pjesme").fill("Nova pjesma");
+  const releaseDate = new Date(Date.now() + 86400000);
+  await page
+    .locator("[name=date]:visible")
+    .fill(releaseDate.toISOString().slice(0, 16));
+  await page.getByRole("button", { name: "Dodaj u raspored" }).click();
+  await page.getByText("Nova pjesma", { exact: true }).waitFor();
+  await page.goto(base);
+  await page.locator("#raspored").getByText("Nova pjesma").waitFor();
+  assert.equal(
+    await page.locator("#raspored h3").first().innerText(),
+    "Kasnije",
+  );
+  assert.equal(
+    await page.locator("#objave").getByText("Nova pjesma").count(),
+    0,
+  );
+  await page.getByText("Pročitaj više").click();
+  await page.getByText(/Kraj članka/).waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   console.log("Portal PASS");
 } finally {
   await browser.close();

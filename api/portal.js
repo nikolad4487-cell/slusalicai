@@ -311,7 +311,7 @@ export default async function handler(req, res) {
       req.setEncoding("utf8");
       for await (const part of req) {
         raw += part;
-        if (raw.length > 16000) return send({}, 413);
+        if (raw.length > (admin ? 190000 : 16000)) return send({}, 413);
       }
       try {
         b = JSON.parse(raw);
@@ -353,7 +353,10 @@ export default async function handler(req, res) {
       await run("DELETE FROM items WHERE id=?", field("id"));
     else {
       if (b.kind === "Događaj" && Date.parse(b.date) <= now)
-        return send({ error: "Odaberi budući termin događaja." }, 400);
+        return send(
+          { error: "Odaberi budući datum i vrijeme izlaska pjesme." },
+          400,
+        );
       if (
         !["Objava", "Događaj"].includes(b.kind) ||
         !Number.isFinite(Date.parse(b.date))
@@ -364,7 +367,11 @@ export default async function handler(req, res) {
         id,
         b.kind,
         field("title"),
-        field("body", 5000),
+        b.kind === "Događaj"
+          ? b.body == null || b.body === ""
+            ? ""
+            : field("body", 5000)
+          : field("body", 30000),
         Date.parse(b.date),
       );
     }
