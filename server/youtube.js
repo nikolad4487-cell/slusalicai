@@ -32,13 +32,18 @@ function parse(xml, id) {
   return rows;
 }
 
-export async function videos(channel) {
+export async function resolveChannel(channel) {
   const id =
     channel?.trim().replace(/^(['"])(.*)\1$/, "$2") ||
     (await read("@SlusalicaAI")).match(
       /(?:channel_id=|"externalId":"|itemprop="channelId" content=")(UC[\w-]{22})/,
     )?.[1];
   if (!/^UC[\w-]{22}$/.test(id)) throw new FeedError("CHANNEL_ID");
+  return id;
+}
+
+export async function videos(channel) {
+  const id = await resolveChannel(channel);
   const feed = "feeds/videos.xml?";
   try {
     return parse(await read(feed + "channel_id=" + id), id);

@@ -2,7 +2,12 @@ import { subscribe, webhook, saveVideo } from "../server/websub.js";
 import pg from "pg";
 import { X509Certificate } from "node:crypto";
 import { createClient } from "@libsql/client";
-import { FeedError, videos, apiVideos } from "../server/youtube.js";
+import {
+  FeedError,
+  videos,
+  apiVideos,
+  resolveChannel,
+} from "../server/youtube.js";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
@@ -11,6 +16,7 @@ class DatabaseConfigError extends Error {}
 
 let db, refreshing;
 const tables = [
+  "ytconfig(id INTEGER PRIMARY KEY,channel TEXT)",
   "subscriptions(channel TEXT PRIMARY KEY,secret TEXT,renew BIGINT,expires BIGINT)",
   "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
   "inbox(id TEXT PRIMARY KEY,kind TEXT,name TEXT,email TEXT,body TEXT,stamp BIGINT,done INTEGER DEFAULT 0)",
@@ -91,7 +97,10 @@ async function connect() {
       typeof statement === "string" ? { sql: statement } : statement;
     let i = 0;
     const query = sql
-      .replace(/\b(items|inbox|videos|sync|subscriptions)\b/g, "slusalicai.$1")
+      .replace(
+        /\b(items|inbox|videos|sync|subscriptions|ytconfig)\b/g,
+        "slusalicai.$1",
+      )
       .replace(/\?/g, () => "$" + ++i);
     const result = await pool.query(query, args);
     for (const row of result.rows)
@@ -128,11 +137,34 @@ const statuses = [
   "API_403",
   "API_404",
   "API_429",
+  "RSS_API_400",
+  "RSS_API_403",
+  "RSS_API_404",
+  "RSS_API_429",
+  "RSS_NETWORK",
+  "RSS_TIMEOUT",
+  "RSS_INVALID_FEED",
 ];
 const connected = (status) => ["OK", "API_OK", "RSS_FALLBACK"].includes(status);
-async function sync(sql, force = false) {
+async function getChannel(sql) {
+  const configured = process.env.YOUTUBE_CHANNEL_ID?.trim().replace(
+    /^(['"])(.*)\1$/,
+    "$2",
+  );
+  if (configured) return configured;
+  const cached = (await sql.execute("SELECT channel FROM ytconfig WHERE id=1"))
+    .rows[0];
+  if (cached) return cached.channel;
+  const id = await resolveChannel();
+  await sql.execute({
+    sql: "INSERT INTO ytconfig VALUES(1,?) ON CONFLICT(id) DO UPDATE SET channel=excluded.channel",
+    args: [id],
+  });
+  return id;
+}
+async function sync(sql, channel, force = false) {
   const key = process.env.YOUTUBE_API_KEY?.trim();
-  const channel = process.env.YOUTUBE_CHANNEL_ID;
+
   const last = (await sql.execute("SELECT * FROM sync WHERE id=1")).rows[0];
   if (
     !force &&
@@ -157,7 +189,15 @@ async function sync(sql, force = false) {
         rows = await videos(channel).catch(() => {
           throw error;
         });
-        status = "RSS_FALLBACK";
+        const reason =
+          error instanceof FeedError
+            ? error.message
+            : error.name === "TimeoutError"
+              ? "TIMEOUT"
+              : "NETWORK";
+        status = statuses.includes("RSS_" + reason)
+          ? "RSS_" + reason
+          : "RSS_FALLBACK";
       }
     } else rows = await videos(channel);
     saving = true;
@@ -195,14 +235,12 @@ export default async function handler(req, res) {
   try {
     if (req.method !== "GET" && req.method !== "POST") return send({}, 405);
     const params = new URL(req.url || "/", "https://localhost").searchParams;
-    const channel = process.env.YOUTUBE_CHANNEL_ID?.trim().replace(
-      /^(['"])(.*)\1$/,
-      "$2",
-    );
     if (params.get("websub") === "1") {
-      if (!channel) return send({}, 404);
       const db = await database();
-      return await webhook(req, res, params, db, channel, () => sync(db, true));
+      const channel = await getChannel(db);
+      return await webhook(req, res, params, db, channel, () =>
+        sync(db, channel, true),
+      );
     }
     const cron =
       process.env.CRON_SECRET &&
@@ -234,16 +272,25 @@ export default async function handler(req, res) {
           items: (await run("SELECT * FROM items ORDER BY stamp DESC")).rows,
           inbox: (await run("SELECT * FROM inbox ORDER BY stamp DESC")).rows,
         });
-      refreshing ??= Promise.all([
-        sync(sql),
-        subscribe(sql, channel).catch(() => "ERROR"),
-      ]).finally(() => {
+      const channel = await getChannel(sql).catch(() => null);
+      refreshing ??= (
+        channel
+          ? Promise.all([
+              sync(sql, channel),
+              subscribe(sql, channel, req.headers.host).catch(() => "ERROR"),
+            ])
+          : Promise.resolve(["CHANNEL_ID", "CHANNEL_ID"])
+      ).finally(() => {
         refreshing = null;
       });
-      const [youtube, notifications] = await refreshing;
+      const [result, notifications] = await refreshing;
+      const youtube = result.startsWith("RSS_") ? "RSS_FALLBACK" : result;
+      const apiError = result !== youtube ? result.slice(4) : undefined;
       return send({
         connected: connected(youtube),
         notifications,
+        apiError,
+        channelId: /^UC[\w-]{22}$/.test(channel) ? channel : null,
         youtube,
         items: (
           await run(

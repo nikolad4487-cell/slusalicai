@@ -10,8 +10,10 @@ const query = (db, sql, ...args) => db.execute({ sql, args });
 export const saveVideo =
   "INSERT INTO videos VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,stamp=excluded.stamp";
 
-export async function subscribe(db, id) {
-  if (process.env.VERCEL_ENV !== "production" || !/^UC[\w-]{22}$/.test(id))
+export async function subscribe(db, id, host) {
+  if (!/^UC[\w-]{22}$/.test(id)) return "CHANNEL_ID";
+  const env = process.env.VERCEL_ENV || process.env.VERCEL_TARGET_ENV;
+  if (env ? env !== "production" : host !== new URL(callback).host)
     return "OFF";
   const now = Date.now();
   const existing = (

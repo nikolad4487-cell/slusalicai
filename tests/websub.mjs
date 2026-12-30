@@ -9,12 +9,14 @@ Object.assign(process.env, {
     ? `postgresql://postgres@127.0.0.1:${Number(process.env.TEST_PG_PORT)}/postgres`
     : "",
   PORTAL_TEST_MEMORY: "1",
-  YOUTUBE_CHANNEL_ID: id,
+  YOUTUBE_CHANNEL_ID: "",
   YOUTUBE_API_KEY: "test",
 });
 let sub,
   attempts = 0;
 global.fetch = async (url, options) => {
+  if (url === "https://www.youtube.com/@SlusalicaAI")
+    return new Response("channel_id=" + id);
   if (String(url).includes("pubsubhubbub.appspot.com")) {
     sub = options.body;
     attempts++;
@@ -78,6 +80,8 @@ const signature =
 for (let i = 0; i < 2; i++)
   assert.equal((await request(callback, xml, signature)).statusCode, 204);
 const result = await portal();
+assert.equal(result.channelId, id);
+assert.equal(result.youtube, "API_OK");
 assert.equal(result.notifications, "ACTIVE");
 assert.deepEqual(
   result.videos.map((v) => v.id),
