@@ -326,12 +326,39 @@ export default async function handler(req, res) {
       if (!v || v.length > max) throw new InputError(k);
       return v;
     };
+    if (b.action === "pronounce") {
+      if (!admin) return send({ error: "Prijavi se kao administrator." }, 401);
+      if (
+        !["hr", "en-us"].includes(b.language) ||
+        !Array.isArray(b.lines) ||
+        !b.lines.length ||
+        b.lines.length > 6 ||
+        b.lines.some(
+          (line) =>
+            typeof line !== "string" || !line.trim() || line.length > 76,
+        )
+      )
+        throw new InputError();
+      try {
+        const { pronounce } = await import("../server/pronounce.js");
+        return send({ voices: await pronounce(b.lines, b.language) });
+      } catch {
+        return send(
+          {
+            error:
+              "Ne mogu obraditi izgovor cijelog teksta. Provjeri stihove i pokušaj ponovno.",
+          },
+          503,
+        );
+      }
+    }
     if (b.action === "compose") {
       if (!admin) return send({ error: "Prijavi se kao administrator." }, 401);
-      const { tempo, tonic, backing, lyrics } = b;
+      const { tempo, tonic, backing, lyrics, minutes = 0 } = b;
       if (
         typeof lyrics !== "string" ||
-        lyrics.length > 5000 ||
+        lyrics.length > 30000 ||
+        ![0, 3, 4, 5, 6].includes(minutes) ||
         !Number.isInteger(tempo) ||
         (tempo !== 0 && (tempo < 60 || tempo > 180)) ||
         !Number.isInteger(tonic) ||
@@ -345,7 +372,9 @@ export default async function handler(req, res) {
         throw new InputError();
       const prompt = field("prompt", 600);
       try {
-        return send(compose({ prompt, lyrics, tempo, tonic, backing }));
+        return send(
+          compose({ prompt, lyrics, tempo, tonic, backing, minutes }),
+        );
       } catch (e) {
         return send({ error: e.message }, 400);
       }

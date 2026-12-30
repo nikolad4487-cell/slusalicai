@@ -46,6 +46,7 @@ try {
         i === 15 ? "Zadnji stih je tu" : "Jedan glas u moru boja",
       ).join("\n"),
     );
+  await pane.getByLabel("Trajanje pjesme").selectOption("3");
   await pane.getByText("Generiraj pjesmu").click();
   await pane.locator("audio").waitFor();
   const duration = await page.evaluate(async () => {
@@ -53,7 +54,7 @@ try {
     if (!a.readyState) await new Promise((r) => (a.onloadedmetadata = r));
     return a.duration;
   });
-  assert(duration > 75);
+  assert(duration >= 180);
   console.log("Generated", duration);
   async function download(text, filename) {
     const wait = page.waitForEvent("download", { timeout: 180000 });
@@ -64,7 +65,7 @@ try {
   await download("Audio", "track.wav");
   await download("Titlovi SRT", "song.srt");
   const srt = await readFile(join(dir, "song.srt"), "utf8");
-  assert.match(srt, /00:01:[^\n]+\nZadnji stih je tu/);
+  assert.match(srt, /00:02:[^\n]+\nZadnji stih je tu/);
   await page.screenshot({ path: join(dir, "screen.png") });
   await pane.getByLabel("Automatski titlovi").uncheck();
   assert.equal(await pane.getByText("Titlovi SRT").count(), 0);

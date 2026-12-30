@@ -1,69 +1,92 @@
 const rate = 24000,
   tau = 2 * Math.PI;
 const hz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
-const vowels: Record<string, number[]> = {
-  a: [800, 1180, 2750],
-  e: [510, 1870, 2550],
-  i: [310, 2230, 3050],
-  o: [500, 850, 2450],
-  u: [340, 680, 2220],
-  r: [410, 1370, 1720],
-};
 const noise = () => Math.random() * 2 - 1;
-function sing(
-  buffer: Float32Array,
-  offset: number,
-  count: number,
-  frequency: number,
-  unit: string,
-) {
-  const vowel = unit.match(/[aeiou]/)?.[0] || "r";
-  const at = Math.max(0, unit.indexOf(vowel));
-  const head = unit.slice(0, at),
-    tail = unit.slice(at + 1);
-  const lead = head ? Math.min(0.075 * rate, count * 0.26) : 0,
-    release = tail ? Math.min(0.065 * rate, count * 0.23) : 0;
-  let phase = 0,
-    prior = 0;
-  const resonators = vowels[vowel].map((f, i) => {
-    const r = Math.exp((-Math.PI * [95, 120, 180][i]) / rate);
-    return {
-      a: 2 * r * Math.cos((tau * f) / rate),
-      b: r * r,
-      c: (1 - r) * [1, 0.76, 0.44][i],
-      x: 0,
-      y: 0,
-    };
-  });
-  for (let n = 0; n < count && offset + n < buffer.length; n++) {
-    const t = n / rate;
-    const consonant = n < lead ? head : n >= count - release ? tail : "";
-    phase +=
-      (frequency / rate) *
-      (1 -
-        0.055 * Math.exp(-t * 48) +
-        0.011 * Math.sin(t * tau * 5.4) * Math.min(t * 6, 1));
-    const hiss = noise(),
-      bright = hiss - prior;
-    prior = hiss;
-    const source = ((phase % 1) - 0.5) * 2 + 0.02 * hiss;
-    let sample = 0;
-    for (const f of resonators) {
-      const value = source * f.c + f.a * f.x - f.b * f.y;
-      f.y = f.x;
-      f.x = value;
-      sample += value;
+type Voice = { pcm: string; rate: number; vowels: [number, number][] };
+type Phrase = { start: number; end: number; text: string; pitches: number[] };
+// Match the source pitch period near a vowel's centre before overlap-adding
+// grains at the melody pitch. Consonants pass through at speech speed.
+function period(samples: Int16Array, center: number) {
+  let best = 0,
+    lag = 145;
+  for (let d = 78; d <= 260; d++) {
+    let diff = 0,
+      power = 1;
+    for (let i = center - 160; i < center + 160; i += 2) {
+      const a = samples[i] || 0,
+        b = samples[i + d] || 0;
+      diff += (a - b) ** 2;
+      power += a * a + b * b;
     }
-    if (consonant) {
-      if (/[sšzžčćcfhx]/.test(consonant)) sample = 0.34 * bright + 0.1 * sample;
-      else if (/[pbktgdđ]/.test(consonant))
-        sample =
-          (n < lead ? lead - n : count - n) < rate * 0.014 ? 0.5 * hiss : 0;
-      else sample = 0.49 * Math.sin(tau * phase) + 0.17 * sample;
+    const corr = 1 - diff / power;
+    if (corr > best + 0.002) {
+      best = corr;
+      lag = d;
     }
-    const env = Math.min(1, n / 110, (count - n) / 220);
-    buffer[offset + n] += Math.tanh(sample * 1.45) * env * 0.37;
   }
+  return lag;
+}
+function sing(out: Float32Array, cue: Phrase, voice: Voice) {
+  const pcm = new Int16Array(
+    Uint8Array.from(atob(voice.pcm), (ch) => ch.charCodeAt(0)).buffer,
+  );
+  const first = Math.round(cue.start * rate),
+    length = Math.round((cue.end - cue.start) * rate);
+  const vowels = voice.vowels;
+  const voiced = vowels.reduce((s, [a, b]) => s + b - a, 0);
+  const ratio = Math.min(rate / voice.rate, length / pcm.length);
+  const spare = length - ratio * pcm.length;
+  let previous = 0,
+    pos = 0;
+  const mix = (n: number, v: number) => {
+    const edge = Math.max(0, Math.min(1, n / 110, (length - n) / 110));
+    out[first + n] += edge * 0.78 * Math.tanh(v / 13000);
+  };
+  function copy(stop: number) {
+    const count = Math.round(
+      (stop - previous) * (voiced ? ratio : length / pcm.length),
+    );
+    for (let n = 0; n < count; n++)
+      mix(pos + n, pcm[previous + Math.floor((n * (stop - previous)) / count)]);
+    pos += count;
+    previous = stop;
+  }
+  for (const [index, [a, b]] of vowels.entries()) {
+    copy(a);
+    const count = Math.round(ratio * (b - a) + (spare / voiced) * (b - a));
+    const lag = period(pcm, Math.floor((a + b) / 2));
+    const midi =
+      cue.pitches[Math.floor((index * cue.pitches.length) / vowels.length)];
+    const freq = hz(midi > 74 ? midi - 12 : midi);
+    const grain = new Float32Array(count),
+      weight = new Float32Array(count);
+    for (
+      let pulse = 0;
+      pulse < count + lag * 2;
+      pulse += (rate / freq) * (1 + 0.013 * Math.sin((tau * 5 * pulse) / rate))
+    ) {
+      const anchor = a + Math.round(((pulse / count) * (b - a)) / lag) * lag;
+      for (let k = -lag; k <= lag; k++) {
+        const n = Math.floor(pulse) + k;
+        if (n < 0 || n >= count) continue;
+        const w = 0.5 + 0.5 * Math.cos((Math.PI * k) / lag);
+        grain[n] +=
+          (pcm[anchor + Math.round((k * voice.rate) / rate)] || 0) * w;
+        weight[n] += w;
+      }
+    }
+    for (let n = 0; n < count; n++) {
+      const fade = Math.min(1, n / 100, (count - n) / 100);
+      const original = pcm[a + Math.floor((n * (b - a)) / count)] || 0;
+      mix(
+        pos + n,
+        original * (1 - fade) + (fade * grain[n]) / (weight[n] || 1),
+      );
+    }
+    pos += count;
+    previous = b;
+  }
+  copy(pcm.length);
 }
 self.onmessage = ({ data }) => {
   const { score, backing } = data;
@@ -132,22 +155,18 @@ self.onmessage = ({ data }) => {
       });
     });
   } else for (let i = 0; i < out.length; i++) out[i] *= 0.62;
-  for (const n of score.notes) {
-    if (n.unit)
-      sing(
-        out,
-        Math.floor(n.time * rate),
-        Math.floor(n.duration * rate),
-        hz(n.midi),
-        n.unit,
-      );
-    else sound(n.time, n.duration, hz(n.midi + 12), 0.23, "keys");
-  }
+  if (score.cues.length) {
+    for (let i = 0; i < out.length; i++) out[i] *= 0.58;
+    for (const cue of score.cues) sing(out, cue, data.voices.get(cue.text));
+  } else
+    for (const n of score.notes)
+      sound(n.time, n.duration, hz(n.midi + 12), 0.23, "keys");
   const delay = Math.floor(beat * 0.75 * rate);
   for (let i = 0; i < out.length; i++) {
     const echo = i >= delay ? out[i - delay] * 0.125 : 0;
     out[i] =
-      Math.tanh((out[i] + echo) * 1.3) * Math.min(1, (out.length - i) / rate);
+      Math.tanh((out[i] + echo) * 1.3) *
+      Math.min(1, (out.length - i) / (score.backing ? 240 : rate));
   }
   self.postMessage({ out }, { transfer: [out.buffer] });
 };

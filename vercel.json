@@ -20,5 +20,10 @@
       "path": "/api/portal",
       "schedule": "0 4 * * *"
     }
-  ]
+  ],
+  "functions": {
+    "api/portal.js": {
+      "includeFiles": "node_modules/@echogarden/espeak-ng-emscripten/espeak-ng.data"
+    }
+  }
 }

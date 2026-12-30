@@ -18,7 +18,7 @@ function next(prev, root, accent, end, lift, contour) {
 function syllables(line) {
   return line
     .toLowerCase()
-    .split(/[^a-zčćžšđ]+/)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
     .flatMap((word) => {
       const cuts = [...word.matchAll(/[aeiou]/g)].map((m) => m.index);
@@ -30,7 +30,14 @@ function syllables(line) {
       return starts.map((a, i) => word.slice(a, starts[i + 1]));
     });
 }
-export function compose({ prompt, lyrics, backing, tempo, tonic }) {
+export function compose({
+  prompt,
+  lyrics,
+  backing,
+  tempo,
+  tonic,
+  minutes = 0,
+}) {
   const desc = prompt.toLowerCase();
   const style = /rap|trap|hip.hop/.test(desc)
     ? "rap"
@@ -69,13 +76,17 @@ export function compose({ prompt, lyrics, backing, tempo, tonic }) {
   const beat = 60 / bpm;
   const parts = [];
   let chorus = false;
-  for (const raw of lyrics.split(/\n/)) {
+  // Only arrangement markers are silent. Preserve bracketed backing vocals.
+  for (const raw of lyrics.normalize("NFC").split(/\r\n?|\n|\u2028|\u2029/)) {
     const line = raw.trim();
-    if (/^\[.+\]$/.test(line)) {
-      chorus = /refren|chorus/i.test(line);
+    if (
+      /^\[(?:refren|chorus|pre[- ]?chorus|strofa|verse|bridge|most|intro|uvod|outro|završetak|instrumental|solo|interlude)(?:\s*\d+)?\]$/i.test(
+        line,
+      )
+    ) {
+      chorus = /^\[(refren|chorus)/i.test(line);
       continue;
     }
-    if (!line) continue;
     for (const text of line.match(/.{1,76}(?:\s+|$)|.{1,76}/g) || []) {
       const units = syllables(text);
       if (units.length) parts.push({ text: text.trim(), units, chorus });
@@ -83,20 +94,29 @@ export function compose({ prompt, lyrics, backing, tempo, tonic }) {
   }
   if (lyrics.trim() && !parts.length) throw Error("Upiši stihove slovima.");
   const intro = backing ? 0 : 4;
+  const secondsPerBar = 4 * beat;
+  // Allocate the entire text first, then divide the available music among phrases.
   const lengths = parts.map((p) =>
-    Math.max(2, Math.ceil(p.units.length / (style === "rap" ? 12 : 8))),
+    Math.max(
+      1,
+      ((p.units.length + 1) * (style === "rap" ? 0.205 : 0.32)) / secondsPerBar,
+      (p.text.length * 0.046) / secondsPerBar,
+    ),
   );
   const total = lengths.reduce((a, b) => a + b, 0);
+  const target = minutes * 60 || (parts.length >= 16 ? 180 : 0);
+  const natural = parts.length ? Math.ceil(total) + 8 : 48;
   const bars = backing
-    ? backing / beat / 4
-    : parts.length
-      ? intro + total + 4
-      : 48;
-  const duration = backing || bars * beat * 4;
-  if (duration > 600)
+    ? backing / secondsPerBar
+    : Math.max(natural, target / secondsPerBar);
+  const duration = backing || bars * secondsPerBar;
+  if (duration > 600.001)
     throw Error(
-      "Skrati tekst ili povećaj tempo. Najdulja pjesma traje 10 minuta.",
+      "Za cijeli tekst treba oko " +
+        Math.ceil(duration / 60) +
+        " min. Najviše je 10 minuta. Podijeli tekst na dvije pjesme.",
     );
+  const vocalBars = backing ? bars : bars - 8;
   const chords = Array.from({ length: Math.ceil(bars) }, (_, i) =>
     [0, 2, 4].map((n) => pitch(chord(i) + n)),
   );
@@ -108,11 +128,11 @@ export function compose({ prompt, lyrics, backing, tempo, tonic }) {
   for (let i = 0; i < (parts.length || 20); i++) {
     const part = parts[i],
       units = part?.units || Array(10).fill("");
-    const span = backing ? (lengths[i] * bars) / total : part ? lengths[i] : 2;
+    const span = part ? (lengths[i] * vocalBars) / total : vocalBars / 20;
     const start = bar * 4 * beat,
       length = span * 4 * beat;
     const step = (length * 0.94) / (units.length + 1);
-    if (step < 0.093)
+    if (step < 0.12 && part)
       throw Error("Previše slogova za trajanje podloge. Skrati tekst.");
     const lift = part?.chorus || i % 8 >= 4;
     const motifKey = part?.text ?? String(i % 4);
@@ -140,7 +160,13 @@ export function compose({ prompt, lyrics, backing, tempo, tonic }) {
       });
     }
     motifs.set(motifKey, motif);
-    if (part) cues.push({ start, end: start + 0.94 * length, text: part.text });
+    if (part)
+      cues.push({
+        start,
+        end: start + 0.94 * length,
+        text: part.text,
+        pitches: notes.slice(-units.length).map((n) => n.midi),
+      });
     bar += span;
   }
   return {

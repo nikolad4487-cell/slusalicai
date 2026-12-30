@@ -39,6 +39,8 @@ export default function Studio({
 }: {
   compose: (body: object) => Promise<any>;
 }) {
+  const [minutes, durationChoice] = useState(0),
+    [voiceLanguage, selectVoice] = useState("hr");
   const [title, name] = useState("Nova pjesma"),
     [prompt, describe] = useState("Topli pop, 106 BPM, ženski vokal"),
     [lyrics, write] = useState("");
@@ -139,20 +141,38 @@ export default function Studio({
       }
     }
     signal.throwIfAborted();
+    if (lyrics.length > 30000)
+      throw Error(
+        "Tekst ima više od 30.000 znakova. Podijeli ga u dvije pjesme.",
+      );
     const score = await compose({
       action: "compose",
       prompt,
       lyrics,
+      minutes: source ? 0 : minutes,
       tempo: Number(tempo),
       tonic,
       backing: source?.duration || 0,
     });
+    const voices = new Map();
+    const lines = [...new Set<string>(score.cues.map((cue: Cue) => cue.text))];
+    for (let i = 0; i < lines.length; i += 6) {
+      signal.throwIfAborted();
+      const batch = lines.slice(i, i + 6);
+      report("Pripremam izgovor · " + (i + 1) + " / " + lines.length);
+      const result = await compose({
+        action: "pronounce",
+        language: voiceLanguage,
+        lines: batch,
+      });
+      batch.forEach((text, j) => voices.set(text, result.voices[j]));
+    }
     const backing = source ? await normalize(source, 24000) : undefined;
     const result = await workerJob(
       new Worker(new URL("./music.worker.ts", import.meta.url), {
         type: "module",
       }),
-      { score, backing },
+      { score, backing, voices },
       signal,
       report,
     );
@@ -174,8 +194,12 @@ export default function Studio({
         keys[tonic - 48] +
         (score.minor ? " mol" : " dur") +
         " · " +
-        Math.round(audio.duration) +
-        " s",
+        Math.floor(audio.duration / 60) +
+        ":" +
+        String(Math.floor(audio.duration % 60)).padStart(2, "0") +
+        " · " +
+        score.cues.length +
+        " stihova",
     );
   }
   function distribute() {
@@ -210,7 +234,7 @@ export default function Studio({
         <h2>Izradi pjesmu</h2>
         <p>
           Besplatni lokalni demo. Mali model sklada melodiju, a sintetizator
-          svira pratnju i robotski vokal s hrvatskim izgovorom.
+          svira pratnju i robotski vokal s hrvatskim ili engleskim izgovorom.
         </p>
       </div>
       <div className="studioGrid">
@@ -299,7 +323,6 @@ export default function Studio({
               <textarea
                 rows={8}
                 required={mode === "backing"}
-                maxLength={5000}
                 value={lyrics}
                 onChange={(e) => write(e.target.value)}
                 placeholder={
@@ -309,6 +332,44 @@ export default function Studio({
                 }
               />
             </label>
+            {mode !== "original" && (
+              <>
+                <span>
+                  {lyrics.length.toLocaleString("hr-HR")} znakova · do 30.000.
+                  Ponovljene refrene upiši u cijelosti.
+                </span>
+                <label>
+                  Izgovor
+                  <select
+                    value={voiceLanguage}
+                    onChange={(e) => selectVoice(e.target.value)}
+                  >
+                    <option value="hr">Hrvatski</option>
+                    <option value="en-us">Engleski</option>
+                  </select>
+                </label>
+                {mode === "new" && (
+                  <label>
+                    Trajanje pjesme
+                    <select
+                      value={minutes}
+                      onChange={(e) => durationChoice(Number(e.target.value))}
+                    >
+                      <option value={0}>Automatski prema tekstu</option>
+                      {[3, 4, 5, 6].map((m) => (
+                        <option key={m} value={m}>
+                          {m} min
+                        </option>
+                      ))}
+                    </select>
+                    <span>
+                      Ako tekst traži više vremena, pjesma će se produljiti do
+                      10 minuta.
+                    </span>
+                  </label>
+                )}
+              </>
+            )}
             <label className="check">
               <input
                 type="checkbox"
