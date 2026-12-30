@@ -1,7 +1,7 @@
 import pg from "pg";
 import { X509Certificate } from "node:crypto";
 import { createClient } from "@libsql/client";
-import { XMLParser } from "fast-xml-parser";
+import { FeedError, videos } from "../server/youtube.js";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
@@ -107,35 +107,29 @@ function database() {
     throw e;
   }));
 }
-async function read(url) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
-  if (!r.ok) throw Error("YouTube " + r.status);
-  return r.text();
-}
+// Keep the existing sync table: 1 = success, 0 = legacy failure.
+const statuses = [
+  "UNAVAILABLE",
+  "OK",
+  "CHANNEL_ID",
+  "CHANNEL_MISMATCH",
+  "INVALID_FEED",
+  "HTTP_403",
+  "HTTP_404",
+  "HTTP_429",
+  "TIMEOUT",
+  "NETWORK",
+  "SAVE_FAILED",
+];
 async function sync(sql) {
   const last = (await sql.execute("SELECT * FROM sync WHERE id=1")).rows[0];
-  if (last && Date.now() - last.stamp < 300000) return !!last.ok;
-  let ok = 0;
+  if (last && Date.now() - last.stamp < (last.ok === 1 ? 300000 : 60000))
+    return statuses[last.ok] ?? "UNAVAILABLE";
+  let status = "OK";
+  let saving = false;
   try {
-    const id =
-      process.env.YOUTUBE_CHANNEL_ID ||
-      (await read("https://www.youtube.com/@SlusalicaAI")).match(
-        /(?:channel_id=|"externalId":"|itemprop="channelId" content=")(UC[\w-]{22})/,
-      )?.[1];
-    if (!/^UC[\w-]{22}$/.test(id)) throw Error("Channel ID");
-    const xml = await read(
-      "https://www.youtube.com/feeds/videos.xml?channel_id=" + id,
-    );
-    const feed = new XMLParser({ parseTagValue: false }).parse(xml).feed;
-    if (feed["yt:channelId"] !== id) throw Error("Wrong feed");
-    const rows = [feed.entry ?? []]
-      .flat()
-      .filter(
-        (e) =>
-          /^[\w-]{11}$/.test(e["yt:videoId"]) &&
-          e.title &&
-          Date.parse(e.published),
-      );
+    const rows = await videos(process.env.YOUTUBE_CHANNEL_ID);
+    saving = true;
     if (rows.length)
       await sql.batch(
         rows.map((e) => ({
@@ -143,15 +137,22 @@ async function sync(sql) {
           args: [e["yt:videoId"], e.title, Date.parse(e.published)],
         })),
       );
-    ok = 1;
-  } catch {
-    console.warn("YouTube feed unavailable");
+  } catch (e) {
+    status = saving
+      ? "SAVE_FAILED"
+      : e instanceof FeedError
+        ? e.message
+        : e.name === "TimeoutError"
+          ? "TIMEOUT"
+          : "NETWORK";
+    if (!statuses.includes(status)) status = "UNAVAILABLE";
+    console.warn("YouTube:", status);
   }
   await sql.execute({
     sql: "INSERT INTO sync VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,ok=excluded.ok",
-    args: [Date.now(), ok],
+    args: [Date.now(), statuses.indexOf(status)],
   });
-  return !!ok;
+  return status;
 }
 export default async function handler(req, res) {
   res.setHeader("Content-Type", "application/json");
@@ -191,9 +192,10 @@ export default async function handler(req, res) {
       refreshing ??= sync(sql).finally(() => {
         refreshing = null;
       });
-      const connected = await refreshing;
+      const youtube = await refreshing;
       return send({
-        connected,
+        connected: youtube === "OK",
+        youtube,
         items: (
           await run(
             "SELECT * FROM items WHERE (kind='Objava' AND stamp<=?) OR (kind='Događaj' AND stamp>=?) ORDER BY stamp DESC",
