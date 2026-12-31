@@ -15,7 +15,8 @@ Object.assign(process.env, {
 });
 let submitted = 0,
   polled = 0;
-let rejectCover = false;
+let rejectCover = false,
+  missingSource = false;
 const stored = new Set();
 global.fetch = async (input, opts) => {
   if (input instanceof Request) {
@@ -28,11 +29,6 @@ global.fetch = async (input, opts) => {
     return new Response(null);
   }
   const url = new URL(input);
-  if (url.host === "test.storage.supabase.co") {
-    assert.ok(stored.has(url.origin + url.pathname));
-    assert.equal(opts.headers.Range, "bytes=0-15");
-    return new Response("ID3fixture", { status: 206 });
-  }
   if (url.host === "audio.example.org") {
     assert.ok(!opts.headers?.Authorization);
     return new Response("ID3fixture");
@@ -53,7 +49,10 @@ global.fetch = async (input, opts) => {
     const payload = JSON.parse(opts.body);
     if (rejectCover)
       return Response.json(
-        { error: "The 'mv' field is invalid. private_fixture " + payload.url },
+        {
+          error:
+            "The 'duration' field is invalid. private_fixture " + payload.url,
+        },
         { status: 400 },
       );
     assert.equal(payload.mv, "chirp-v6.1");
@@ -64,9 +63,7 @@ global.fetch = async (input, opts) => {
     assert.doesNotMatch(payload.tags, /Croatian/);
     assert.equal(payload.audio_weight, 0.95);
     const reference = new URL(payload.url);
-    assert.ok(stored.has(reference.origin + reference.pathname));
-    assert.match(reference.pathname, /-2.mp3$/);
-    assert.equal(reference.searchParams.get("X-Amz-Expires"), "900");
+    assert.equal(reference.href, "https://audio.example.org/2.mp3");
     submitted++;
     return Response.json({ task_id: "cover-fixture" });
   }
@@ -80,7 +77,7 @@ global.fetch = async (input, opts) => {
     tags: "Croatian pop, female vocals",
     prompt: "Čujem more",
     status: "succeeded",
-    audio_url: "https://audio.example.org/" + n,
+    audio_url: missingSource ? null : "https://audio.example.org/" + n + ".mp3",
   }));
   if (url.pathname.endsWith("/cover-fixture"))
     return Response.json({
@@ -217,11 +214,21 @@ try {
   ).json();
   assert.equal(source.tracks.length, 2);
   assert.ok(originals.every((url) => stored.has(url)));
+  missingSource = true;
+  const unavailable = await api({
+    ...bad,
+    id: randomUUID(),
+    version: 2,
+    url: "https://ignored.example/unknown.mp3",
+  });
+  assert.equal(unavailable.status(), 409);
+  assert.equal(submitted, 2);
+  missingSource = false;
   rejectCover = true;
   const rejected = await api({ ...bad, version: 2, id: randomUUID() });
   assert.equal(rejected.status(), 400);
   const { error } = await rejected.json();
-  assert.match(error, /polje mv/);
+  assert.match(error, /polje duration/);
   assert.doesNotMatch(error, /private_fixture|https|X-Amz/);
   assert.equal(stored.size, 3);
   console.log("Cover from version 2 saved alongside both original files PASS");

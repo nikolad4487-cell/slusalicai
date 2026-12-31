@@ -20,10 +20,7 @@ class ProviderError extends Error {
         details?.errors ??
         details?.message ??
         details;
-      const text = JSON.stringify(problem ?? "").replace(
-        /https?:[^" ]+/g,
-        "url",
-      );
+      const text = JSON.stringify(problem ?? "").replace(/https?:[^" ]+/g, "");
       const fields = {
         mv: "model Sonic v6.1",
         url: "poveznica na izvornu snimku",
@@ -59,8 +56,7 @@ class ProviderError extends Error {
           prefix + "Provjeri polje " + key + " (" + fields[key] + ").";
       else
         this.detail =
-          prefix +
-          "Servis je odbio zahtjev. Provjeri error u AIMusicAPI zapisniku prije ponovnog slanja.";
+          prefix + "Servis je odbio zahtjev bez prepoznatljivog naziva polja.";
     }
   }
 }
@@ -112,14 +108,7 @@ const dispatcher = new Agent({
     },
   },
 });
-async function save(config, destination, source) {
-  const { s3 } = config;
-  const head = await fetch(await s3.sign(destination, { method: "HEAD" }), {
-    redirect: "error",
-    signal: AbortSignal.timeout(10000),
-  });
-  if (head.ok) return;
-  if (head.status !== 404) throw Error();
+function audioURL(source) {
   const url = new URL(source);
   if (
     url.protocol !== "https:" ||
@@ -129,6 +118,25 @@ async function save(config, destination, source) {
     isIP(url.hostname.replace(/[\[\]]/g, ""))
   )
     throw Error();
+  return url;
+}
+
+async function sourceClip(task, version) {
+  const json = await provider("sonic/task/" + task);
+  const d = json.data ?? json;
+  const clips = Array.isArray(d) ? d : (d.clips ?? d.songs ?? d.data);
+  return clips?.[version - 1];
+}
+
+async function save(config, destination, source) {
+  const { s3 } = config;
+  const head = await fetch(await s3.sign(destination, { method: "HEAD" }), {
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (head.ok) return;
+  if (head.status !== 404) throw Error();
+  const url = audioURL(source);
   const audio = await fetch(url, {
     dispatcher,
     redirect: "error",
@@ -232,10 +240,7 @@ export async function sonic(b, run, send) {
       ).rows[0];
       if (!enabled || !row?.task || ![1, 2].includes(b.version))
         return send({}, 404);
-      const json = await provider("sonic/task/" + row.task);
-      const d = json.data ?? json;
-      const clips = Array.isArray(d) ? d : (d.clips ?? d.songs ?? d.data);
-      const clip = clips?.[b.version - 1];
+      const clip = await sourceClip(row.task, b.version);
       const tags = clip?.metadata?.tags ?? clip?.tags;
       const prompt = clip?.metadata?.prompt ?? clip?.lyrics ?? clip?.prompt;
       return send({
@@ -287,26 +292,37 @@ export async function sonic(b, run, send) {
           );
         const original = (
           await run(
-            "SELECT id,state FROM sonicjobs WHERE id=? AND state IN ('ready','coverSingle')",
+            "SELECT id,state,task FROM sonicjobs WHERE id=? AND state IN ('ready','coverSingle')",
             b.sourceId,
           )
         ).rows[0];
-        if (!original || (original.state === "coverSingle" && b.version !== 1))
+        if (
+          !original?.task ||
+          (original.state === "coverSingle" && b.version !== 1)
+        )
           return send({ error: "Izvorna pjesma nije dostupna." }, 404);
-        const file =
-          config.storage +
-          "/songs/tracks/sonic-" +
-          original.id +
-          "-" +
-          b.version +
-          ".mp3";
-        reference = (
-          await config.s3.sign(file + "?X-Amz-Expires=900", {
-            aws: { signQuery: true },
-          })
-        ).url;
-        // Probe the same expiring GET link the provider receives, not a separately signed HEAD.
+        // Reuse only the final URL from this admin's saved job, never a browser URL.
+        const clip = await sourceClip(original.task, b.version).catch((e) => {
+          if (e.status === 404) return null;
+          throw e;
+        });
+        if (Number(clip?.duration) > 480)
+          return send(
+            { error: "Izvor je dulji od 8 minuta. Cover nije poslan." },
+            400,
+          );
+        const source = clip?.audio_url || clip?.audioUrl;
+        if (!source || (clip.status ?? clip.state) !== "succeeded")
+          return send(
+            {
+              error:
+                "AIMusicAPI više ne vraća završnu snimku te verzije. Kopija u Supabaseu ostaje dostupna. Cover nije poslan.",
+            },
+            409,
+          );
+        reference = audioURL(source).href;
         const probe = await fetch(reference, {
+          dispatcher,
           headers: { Range: "bytes=0-15" },
           redirect: "error",
           signal: AbortSignal.timeout(10000),
@@ -333,7 +349,7 @@ export async function sonic(b, run, send) {
           return send(
             {
               error:
-                "Privremena poveznica nije vratila čitljiv MP3. Zahtjev nije poslan AIMusicAPI-ju.",
+                "Izvorna poveznica AIMusicAPI-ja nije vratila čitljiv MP3. Cover nije poslan.",
             },
             409,
           );
@@ -351,11 +367,11 @@ export async function sonic(b, run, send) {
       if (checking)
         return send({
           message:
-            "Provjera prošla. MP3 je dostupan, stihovi imaju " +
+            "Provjera prošla. Izvorni Sonic MP3 je dostupan, stihovi imaju " +
             lyrics.length +
             "/5000 znakova, a opis s uputama " +
             tags.length +
-            "/1000. Zahtjev nije poslan AIMusicAPI-ju.",
+            "/1000. Generiranje nije pokrenuto.",
         });
       const custom = !!lyrics.trim() || voice === "instrumental";
       // Claim the submission before charging. A retry of the same ID cannot create another task.
@@ -371,6 +387,8 @@ export async function sonic(b, run, send) {
           409,
         );
       try {
+        // Separate the lookup and paid request on the standard plan.
+        if (covering) await new Promise((resolve) => setTimeout(resolve, 3100));
         const json = await provider(
           covering ? "sonic/upload-cover" : "sonic/create",
           {

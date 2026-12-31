@@ -198,7 +198,7 @@ export default function SonicStudio({ visible, request }: Props) {
                     cover.song.title +
                     "” (verzija " +
                     cover.version +
-                    ") privremenom poveznicom i potrošiti 14 kredita za cover „"
+                    ") izvornom Sonic poveznicom i potrošiti 14 kredita za cover „"
                   : "Potvrđuješ potrošnju 14 AIMusicAPI kredita za dvije verzije pjesme „") +
                   fields.title +
                   "” na modelu Sonic v6.1?",
@@ -359,7 +359,7 @@ export default function SonicStudio({ visible, request }: Props) {
                   if (!element?.reportValidity()) return;
                   const fields = Object.fromEntries(new FormData(element));
                   void perform(async () => {
-                    const result = await request({
+                    const result = await call({
                       ...fields,
                       action: "sonic.checkCover",
                       id: crypto.randomUUID(),
