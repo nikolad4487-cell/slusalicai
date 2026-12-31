@@ -32,7 +32,7 @@ export function hfConfig() {
   };
 }
 
-// ACE-Music/Ace-Step-v1.5 generation_wrapper. Gradio skips internal State 40.
+// ACE-Music/Ace-Step-v1.5 generation_wrapper. Pass State 40 explicitly for older Gradio REST handlers.
 export function inputs(b) {
   const instrumental = b.voice === "instrumental";
   const custom = instrumental || Boolean(b.lyrics.trim());
@@ -83,6 +83,7 @@ export function inputs(b) {
     true,
     true,
     true,
+    null,
     false,
     true,
     false,
@@ -95,9 +96,54 @@ export function inputs(b) {
   ];
 }
 
-async function result(stream) {
+const reasons = {
+  quota:
+    "Hugging Face prijavio je ograničenje kvote. Provjeri preostalo GPU vrijeme na svom računu.",
+  busy: "GPU ili red čekanja trenutačno je zauzet.",
+  input: "Gradio je prijavio problem s ulaznim parametrima.",
+  auth: "Hugging Face odbio je pristup. Provjeri HF_TOKEN i dopuštenja.",
+  memory: "GPU nema dovoljno memorije. Pokušaj s kraćim trajanjem.",
+  timeout: "Isteklo je vrijeme obrade na Hugging Faceu.",
+  empty: "ACE-Step završio je bez dostupne MP3 snimke.",
+  error: "Hugging Face vratio je pogrešku bez prepoznatljivog uzroka.",
+};
+export function failureReason(code) {
+  return Object.hasOwn(reasons, code)
+    ? reasons[code]
+    : "Uzrok prethodnog neuspjeha nije spremljen.";
+}
+function failure(data, fallback) {
+  // Never forward raw Space messages, which may contain prompts or secrets.
+  const text = JSON.stringify(data);
+  const code =
+    [
+      ["quota", /quota|rate limit|too many requests/i],
+      ["memory", /out of memory/i],
+      ["auth", /unauthori[sz]ed|forbidden|invalid token/i],
+      ["input", /input values|arguments?|validation error|parameters?/i],
+      ["timeout", /timeout|timed out|duration exceeded/i],
+      ["busy", /queue is full|no gpu.*available|gpu.*busy/i],
+    ].find(([, pattern]) => pattern.test(text))?.[0] ?? fallback;
+  return { state: "failed", code };
+}
+function audioFile(data) {
+  if (!Array.isArray(data)) return null;
+  const extras = data[8]?.value ?? data[8];
+  for (const entry of [
+    ...data.slice(0, 8),
+    ...(Array.isArray(extras) ? extras : []),
+  ]) {
+    const value = entry?.value ?? entry;
+    const url = value?.url ?? (typeof value === "string" ? value : null);
+    if (url && /\.mp3(?:[?#]|$)/i.test(url)) return url;
+    if (value?.path?.startsWith("/tmp/") && /\.mp3$/i.test(value.path))
+      return "/gradio_api/file=" + value.path;
+  }
+}
+export async function result(stream) {
   let pending = "",
-    event = "";
+    event = "",
+    lastFile;
   for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
     pending += chunk;
     if (pending.length > 2000000) throw Error();
@@ -105,14 +151,15 @@ async function result(stream) {
     pending = lines.pop();
     for (const line of lines) {
       if (line.startsWith("event:")) event = line.slice(6).trim();
-      if (event === "error") return null;
-      if (event === "complete" && line.startsWith("data:")) {
-        const first = JSON.parse(line.slice(5))?.[0];
-        return (
-          first?.value?.url ??
-          first?.url ??
-          (typeof first === "string" ? first : null)
-        );
+      if (!line.startsWith("data:") || event === "heartbeat") continue;
+      const data = JSON.parse(line.slice(5));
+      if (event === "error") return failure(data, "error");
+      if (event === "generating" || event === "complete") {
+        lastFile = audioFile(data) || lastFile;
+        if (event === "complete")
+          return lastFile
+            ? { file: lastFile }
+            : failure(data?.[10] ?? data?.error, "empty");
       }
     }
   }
@@ -171,8 +218,9 @@ export async function hfRemote(config, b) {
   }
   const response = await get(api + "/" + b.job.slice(3), { headers }, 170000);
   if (!response.ok) throw Error();
-  const file = await result(response.body);
-  if (!file) return { state: "failed" };
+  const outcome = await result(response.body);
+  if (!outcome.file) return outcome;
+  const file = outcome.file;
   const url = new URL(file, host);
   if (url.origin !== host || !/^\/(gradio_api\/)?file=/.test(url.pathname))
     throw Error();

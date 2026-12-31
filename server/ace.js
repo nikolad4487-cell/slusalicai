@@ -1,4 +1,4 @@
-import { hfConfig, hfRemote } from "./huggingface.js";
+import { failureReason, hfConfig, hfRemote } from "./huggingface.js";
 import { randomUUID } from "node:crypto";
 
 export const aceTable =
@@ -64,7 +64,11 @@ export async function ace(b, run, send) {
         .rows[0].used,
     );
     return send({
-      songs,
+      songs: songs.map((s) =>
+        s.state.startsWith("failed:")
+          ? { ...s, state: "failed", reason: failureReason(s.state.slice(7)) }
+          : s,
+      ),
       hf,
       enabled,
       remaining: enabled ? Math.max(0, limit - used) : 0,
@@ -151,7 +155,11 @@ export async function ace(b, run, send) {
     const backend = song.job?.startsWith("hf:") ? hfConfig() : connection();
     if (!backend)
       return send({ error: "Nedostaju postavke za ovu snimku." }, 503);
-    if (backend.hf && song.state === "failed") return send({ state: "failed" });
+    if (backend.hf && song.state.startsWith("failed"))
+      return send({
+        state: "failed",
+        reason: failureReason(song.state.slice(7)),
+      });
     const result = await remote(backend, {
       state: song.state,
       action: "status",
@@ -176,6 +184,14 @@ export async function ace(b, run, send) {
         )
           throw Error();
       }
+    }
+    if (result.code && result.state === "failed") {
+      await run(
+        "UPDATE acesongs SET state=? WHERE id=? AND state='queued'",
+        "failed:" + result.code,
+        song.id,
+      );
+      return send({ state: "failed", reason: failureReason(result.code) });
     }
     if (result.state !== song.state)
       await run(

@@ -10,6 +10,7 @@ type Song = {
   duration: number;
   format: string;
   state: State;
+  reason?: string;
 };
 type History = {
   hf: boolean;
@@ -49,10 +50,13 @@ export default function CloudStudio({
         h && {
           ...h,
           songs: h.songs.map((s) =>
-            s.id === id ? { ...s, state: result.state } : s,
+            s.id === id
+              ? { ...s, state: result.state, reason: result.reason }
+              : s,
           ),
         },
     );
+    if (result.state === "failed" || result.state === "ready") report("");
     if (listen && result.state === "ready") play({ ...result, id });
   }
   useEffect(() => {
@@ -261,13 +265,16 @@ export default function CloudStudio({
               </time>
               <h3>{s.title}</h3>
               <p>{states[s.state]}</p>
-              <button
-                onClick={() =>
-                  check(s.id, true).catch((e) => report(e.message))
-                }
-              >
-                {s.state === "ready" ? "Otvori snimku" : "Provjeri status"}
-              </button>
+              {s.reason && <p role="status">{s.reason}</p>}
+              {!(s.state === "failed" && s.reason) && (
+                <button
+                  onClick={() =>
+                    check(s.id, true).catch((e) => report(e.message))
+                  }
+                >
+                  {s.state === "ready" ? "Otvori snimku" : "Provjeri status"}
+                </button>
+              )}
               {player?.id === s.id && (
                 <>
                   <audio controls src={player.url} />

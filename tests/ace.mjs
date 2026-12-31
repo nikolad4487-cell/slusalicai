@@ -113,7 +113,8 @@ global.fetch = async (url, options) => {
   if (options.method === "POST") {
     requests++;
     const { data } = JSON.parse(options.body);
-    assert.equal(data.length, 49);
+    assert.equal(data.length, 50);
+    assert.equal(data[40], null);
     assert.equal(data[5], sample.lyrics);
     assert.equal(data[9], "hr");
     assert.equal(data[15], 360);
@@ -137,3 +138,41 @@ for (let i = 0; i < 2; i++) {
 }
 assert.equal(requests, 1);
 console.log("HF queue, storage and history PASS");
+import { result as parseStream } from "../server/huggingface.js";
+const parse = (event, data) =>
+  parseStream(
+    new Response(
+      "event: " + event + "\r\ndata: " + JSON.stringify(data) + "\r\n\r\n",
+    ).body,
+  );
+assert.equal(
+  (await parse("error", { error: "ZeroGPU quota exceeded" })).code,
+  "quota",
+);
+const files = Array(11).fill(null);
+files[10] = "Not enough input values";
+assert.equal((await parse("complete", files)).code, "input");
+files[8] = [
+  { url: "/gradio_api/file=x.json" },
+  { url: "/gradio_api/file=y.mp3" },
+];
+assert.equal((await parse("complete", files)).file, "/gradio_api/file=y.mp3");
+uploaded = false;
+process.env.ACE_DAILY_LIMIT = "3";
+const previous = global.fetch;
+global.fetch = (url, options) =>
+  String(url).endsWith("/fixture")
+    ? new Response(
+        'event: error\ndata: {"error":"GPU quota exceeded hf_secret"}\n\n',
+      )
+    : previous(url, options);
+const failed = await invoke({ ...sample, format: "mp3", duration: 360 });
+const status = await invoke({ action: "ace.status", id: failed.body.id });
+assert.match(status.body.reason, /kvote/);
+const saved = (await invoke({ action: "ace.history" })).body.songs.find(
+  (s) => s.id === failed.body.id,
+);
+assert.equal(saved.reason, status.body.reason);
+assert.equal(saved.state, "failed");
+assert.ok(!JSON.stringify(saved).includes("hf_secret"));
+console.log("HF failure history and fallback audio PASS");
