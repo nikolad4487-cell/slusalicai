@@ -176,7 +176,7 @@ export default function SonicStudio({ visible, request }: Props) {
         {balance !== undefined && balance < 14 && (
           <p>Za generiranje trebaš najmanje 14 kredita.</p>
         )}
-        <strong role="status">{notice}</strong>
+        {!cover && <strong role="status">{notice}</strong>}
       </div>
       <div className="studioGrid">
         <form
@@ -295,7 +295,7 @@ export default function SonicStudio({ visible, request }: Props) {
                 name="style"
                 required
                 rows={4}
-                maxLength={400}
+                maxLength={cover ? 850 : 400}
                 placeholder="Pop balada, klavir i gudači, snažan refren…"
               />
             </label>
@@ -351,6 +351,33 @@ export default function SonicStudio({ visible, request }: Props) {
               Model određuje trajanje. Za dužu pjesmu napiši sve strofe i
               refrene.
             </small>
+            {cover && (
+              <button
+                type="button"
+                onClick={() => {
+                  const element = form.current;
+                  if (!element?.reportValidity()) return;
+                  const fields = Object.fromEntries(new FormData(element));
+                  void perform(async () => {
+                    const result = await request({
+                      ...fields,
+                      action: "sonic.checkCover",
+                      id: crypto.randomUUID(),
+                      sourceId: cover.song.id,
+                      version: cover.version,
+                      voice,
+                      duration: fields.duration
+                        ? Number(fields.duration)
+                        : undefined,
+                    });
+                    report(result.message);
+                  });
+                }}
+              >
+                Provjeri cover bez trošenja kredita
+              </button>
+            )}
+            {cover && notice && <p role="status">{notice}</p>}
             <button
               disabled={
                 !history?.enabled || balance === undefined || balance < 14

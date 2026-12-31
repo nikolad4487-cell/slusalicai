@@ -9,9 +9,59 @@ export const sonicTable =
 const model = "sonic-v6-1";
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 class ProviderError extends Error {
-  constructor(status) {
+  constructor(status, details) {
     super();
     this.status = status;
+    // Provider errors can echo lyrics, signed URLs and credentials. Only expose known fields.
+    if ([400, 422].includes(status)) {
+      const problem =
+        details?.error ??
+        details?.detail ??
+        details?.errors ??
+        details?.message ??
+        details;
+      const text = JSON.stringify(problem ?? "").replace(
+        /https?:[^" ]+/g,
+        "url",
+      );
+      const fields = {
+        mv: "model Sonic v6.1",
+        url: "poveznica na izvornu snimku",
+        audio_weight: "utjecaj izvornika",
+        weirdness_constraint: "odstupanje od izvornika",
+        vocal_gender: "vokal",
+        duration: "trajanje",
+        prompt: "stihovi",
+        lyrics: "stihovi",
+        tags: "opis zvuka",
+        title: "naslov",
+        custom_mode: "način rada",
+        make_instrumental: "instrumental",
+        gpt_description_prompt: "opis pjesme",
+      };
+      const key = Object.keys(fields).find((k) =>
+        new RegExp("\\b" + k + "\\b", "i").test(text),
+      );
+      const prefix = "AIMusicAPI (" + status + ") · ";
+      if (/insufficient credit|not enough credit/i.test(text))
+        this.detail = prefix + "Nema dovoljno kredita.";
+      else if (/copyright|moderation|blocked content/i.test(text))
+        this.detail = prefix + "Servis je odbio sadržaj.";
+      else if (
+        /failed to (fetch|download|upload)|invalid audio|cannot download/i.test(
+          text,
+        )
+      )
+        this.detail =
+          prefix + "Servis nije uspio preuzeti ili obraditi izvornu snimku.";
+      else if (key)
+        this.detail =
+          prefix + "Provjeri polje " + key + " (" + fields[key] + ").";
+      else
+        this.detail =
+          prefix +
+          "Servis je odbio zahtjev. Provjeri error u AIMusicAPI zapisniku prije ponovnog slanja.";
+    }
   }
 }
 async function provider(path, body) {
@@ -26,12 +76,15 @@ async function provider(path, body) {
     cache: "no-store",
     signal: AbortSignal.timeout(25000),
   });
-  if (!res.ok) throw new ProviderError(res.status);
-  const json = await res.json();
-  if (Number(json.code) >= 400) throw new ProviderError(Number(json.code));
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new ProviderError(res.status, json);
+  if (!json) throw Error();
+  if (Number(json.code) >= 400)
+    throw new ProviderError(Number(json.code), json);
   return json;
 }
 function message(e) {
+  if (e.detail) return e.detail;
   return (
     {
       400: "AIMusicAPI nije prihvatio parametre.",
@@ -125,17 +178,15 @@ export async function sonic(b, run, send) {
     ).rows;
     return send({
       enabled,
-      songs: songs
-        .slice(0, count)
-        .map((s) => ({
-          ...s,
-          state:
-            s.state === "coverQueued"
-              ? "queued"
-              : s.state === "coverSingle"
-                ? "ready"
-                : s.state,
-        })),
+      songs: songs.slice(0, count).map((s) => ({
+        ...s,
+        state:
+          s.state === "coverQueued"
+            ? "queued"
+            : s.state === "coverSingle"
+              ? "ready"
+              : s.state,
+      })),
       more: songs.length > count,
     });
   }
@@ -170,7 +221,8 @@ export async function sonic(b, run, send) {
       return send({ error: "Neispravan zahtjev." }, 400);
     const object = (n) =>
       config.storage + "/songs/tracks/sonic-" + b.id + "-" + n + ".mp3";
-    const covering = b.action === "sonic.cover";
+    const checking = b.action === "sonic.checkCover";
+    const covering = checking || b.action === "sonic.cover";
     if (b.action === "sonic.source") {
       const row = (
         await run(
@@ -188,7 +240,7 @@ export async function sonic(b, run, send) {
       const prompt = clip?.metadata?.prompt ?? clip?.lyrics ?? clip?.prompt;
       return send({
         duration: Number(clip?.duration) || undefined,
-        style: typeof tags === "string" ? tags.slice(0, 400) : "",
+        style: typeof tags === "string" ? tags.slice(0, 850) : "",
         lyrics:
           typeof prompt === "string" && prompt.length <= 5000 ? prompt : "",
       });
@@ -201,13 +253,13 @@ export async function sonic(b, run, send) {
         );
       const { title, style, lyrics, voice, language } = b;
       if (
-        b.confirmedCredits !== 14 ||
+        (!checking && b.confirmedCredits !== 14) ||
         typeof title !== "string" ||
         !title.trim() ||
         title.length > 80 ||
         typeof style !== "string" ||
         !style.trim() ||
-        style.length > 400 ||
+        style.length > (covering ? 850 : 400) ||
         typeof lyrics !== "string" ||
         lyrics.length > 5000 ||
         !["female", "male", "instrumental"].includes(voice) ||
@@ -248,23 +300,43 @@ export async function sonic(b, run, send) {
           "-" +
           b.version +
           ".mp3";
-        const head = await fetch(
-          await config.s3.sign(file, { method: "HEAD" }),
-          { redirect: "error", signal: AbortSignal.timeout(10000) },
-        );
-        if (!head.ok)
-          return send(
-            {
-              error:
-                "Izvorna snimka nije dostupna u Supabaseu. Cover nije poslan.",
-            },
-            409,
-          );
         reference = (
           await config.s3.sign(file + "?X-Amz-Expires=900", {
             aws: { signQuery: true },
           })
         ).url;
+        // Probe the same expiring GET link the provider receives, not a separately signed HEAD.
+        const probe = await fetch(reference, {
+          headers: { Range: "bytes=0-15" },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => null);
+        const reader = probe?.body?.getReader();
+        const bytes = [];
+        if (reader)
+          try {
+            while (probe.ok && bytes.length < 3) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              bytes.push(...value.subarray(0, 3));
+            }
+          } finally {
+            await reader.cancel();
+          }
+        if (
+          !probe?.ok ||
+          !(
+            Buffer.from(bytes).toString("ascii", 0, 3) === "ID3" ||
+            (bytes[0] === 255 && (bytes[1] & 224) === 224)
+          )
+        )
+          return send(
+            {
+              error:
+                "Privremena poveznica nije vratila čitljiv MP3. Zahtjev nije poslan AIMusicAPI-ju.",
+            },
+            409,
+          );
       }
       const tags = [
         ...(covering
@@ -276,6 +348,15 @@ export async function sonic(b, run, send) {
         language === "hr" ? "Croatian" : "English",
         voice === "instrumental" ? "instrumental" : voice + " vocals",
       ].join(", ");
+      if (checking)
+        return send({
+          message:
+            "Provjera prošla. MP3 je dostupan, stihovi imaju " +
+            lyrics.length +
+            "/5000 znakova, a opis s uputama " +
+            tags.length +
+            "/1000. Zahtjev nije poslan AIMusicAPI-ju.",
+        });
       const custom = !!lyrics.trim() || voice === "instrumental";
       // Claim the submission before charging. A retry of the same ID cannot create another task.
       const claimed = await run(
@@ -321,7 +402,7 @@ export async function sonic(b, run, send) {
         );
         return send({ id: b.id });
       } catch (e) {
-        if ([400, 401, 403, 429].includes(e.status)) {
+        if ([400, 401, 403, 422, 429].includes(e.status)) {
           await run("UPDATE sonicjobs SET state='failed' WHERE id=?", b.id);
           return send({ error: message(e) }, e.status);
         }

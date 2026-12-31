@@ -15,6 +15,7 @@ Object.assign(process.env, {
 });
 let submitted = 0,
   polled = 0;
+let rejectCover = false;
 const stored = new Set();
 global.fetch = async (input, opts) => {
   if (input instanceof Request) {
@@ -27,6 +28,11 @@ global.fetch = async (input, opts) => {
     return new Response(null);
   }
   const url = new URL(input);
+  if (url.host === "test.storage.supabase.co") {
+    assert.ok(stored.has(url.origin + url.pathname));
+    assert.equal(opts.headers.Range, "bytes=0-15");
+    return new Response("ID3fixture", { status: 206 });
+  }
   if (url.host === "audio.example.org") {
     assert.ok(!opts.headers?.Authorization);
     return new Response("ID3fixture");
@@ -45,6 +51,11 @@ global.fetch = async (input, opts) => {
   }
   if (url.pathname.endsWith("/sonic/upload-cover")) {
     const payload = JSON.parse(opts.body);
+    if (rejectCover)
+      return Response.json(
+        { error: "The 'mv' field is invalid. private_fixture " + payload.url },
+        { status: 400 },
+      );
     assert.equal(payload.mv, "chirp-v6.1");
     assert.equal(payload.duration, 241);
     assert.equal(payload.vocal_gender, "f");
@@ -98,6 +109,7 @@ try {
   const base = "http://127.0.0.1:5197";
   const endpoint = base + "/api/portal";
   for (const action of [
+    "sonic.checkCover",
     "sonic.source",
     "sonic.cover",
     "sonic.history",
@@ -176,6 +188,13 @@ try {
   assert.equal(await pane.locator("[name=language]").inputValue(), "en");
   assert.equal(await pane.locator("[name=style]").inputValue(), "English pop");
   await pane.locator("[name=lyrics]").fill("I hear the sea");
+  await pane.getByText("Provjeri cover bez trošenja kredita").click();
+  await pane.getByText(/Provjera prošla/).waitFor();
+  assert.equal(submitted, 1);
+  assert.equal(
+    (await (await api({ action: "sonic.history" })).json()).songs.length,
+    1,
+  );
   page.once("dialog", (d) => d.accept());
   await pane.getByText(/Generiraj cover/).click();
   await pane.getByText("Provjeri status").waitFor();
@@ -198,6 +217,13 @@ try {
   ).json();
   assert.equal(source.tracks.length, 2);
   assert.ok(originals.every((url) => stored.has(url)));
+  rejectCover = true;
+  const rejected = await api({ ...bad, version: 2, id: randomUUID() });
+  assert.equal(rejected.status(), 400);
+  const { error } = await rejected.json();
+  assert.match(error, /polje mv/);
+  assert.doesNotMatch(error, /private_fixture|https|X-Amz/);
+  assert.equal(stored.size, 3);
   console.log("Cover from version 2 saved alongside both original files PASS");
   console.log(
     "Sonic admin, confirmation, duplicate, 202, two private downloads and mobile UI PASS",
