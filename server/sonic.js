@@ -114,12 +114,30 @@ export async function sonic(b, run, send) {
     process.env.AIMUSICAPI_MODEL?.trim() === model
   );
   if (b.action === "sonic.history") {
+    const count = Number.isInteger(b.count)
+      ? Math.max(50, Math.min(5000, b.count))
+      : 50;
     const songs = (
       await run(
-        "SELECT id,title,stamp,state FROM sonicjobs ORDER BY stamp DESC LIMIT 50",
+        "SELECT id,title,stamp,state FROM sonicjobs ORDER BY stamp DESC LIMIT ?",
+        count + 1,
       )
     ).rows;
-    return send({ enabled, songs });
+    return send({
+      enabled,
+      songs: songs
+        .slice(0, count)
+        .map((s) => ({
+          ...s,
+          state:
+            s.state === "coverQueued"
+              ? "queued"
+              : s.state === "coverSingle"
+                ? "ready"
+                : s.state,
+        })),
+      more: songs.length > count,
+    });
   }
   if (!config)
     return send({ error: "Provjeri postavke Supabase Storage." }, 503);
@@ -152,7 +170,30 @@ export async function sonic(b, run, send) {
       return send({ error: "Neispravan zahtjev." }, 400);
     const object = (n) =>
       config.storage + "/songs/tracks/sonic-" + b.id + "-" + n + ".mp3";
-    if (b.action === "sonic.create") {
+    const covering = b.action === "sonic.cover";
+    if (b.action === "sonic.source") {
+      const row = (
+        await run(
+          "SELECT task FROM sonicjobs WHERE id=? AND state IN ('ready','coverSingle')",
+          b.id,
+        )
+      ).rows[0];
+      if (!enabled || !row?.task || ![1, 2].includes(b.version))
+        return send({}, 404);
+      const json = await provider("sonic/task/" + row.task);
+      const d = json.data ?? json;
+      const clips = Array.isArray(d) ? d : (d.clips ?? d.songs ?? d.data);
+      const clip = clips?.[b.version - 1];
+      const tags = clip?.metadata?.tags ?? clip?.tags;
+      const prompt = clip?.metadata?.prompt ?? clip?.lyrics ?? clip?.prompt;
+      return send({
+        duration: Number(clip?.duration) || undefined,
+        style: typeof tags === "string" ? tags.slice(0, 400) : "",
+        lyrics:
+          typeof prompt === "string" && prompt.length <= 5000 ? prompt : "",
+      });
+    }
+    if (b.action === "sonic.create" || covering) {
       if (!enabled)
         return send(
           { error: "Provjeri AIMUSICAPI_KEY i AIMUSICAPI_MODEL." },
@@ -174,7 +215,63 @@ export async function sonic(b, run, send) {
         (voice === "instrumental" && lyrics.trim())
       )
         return send({ error: "Provjeri unos i potvrdi potrošnju." }, 400);
+      let reference;
+      if (covering) {
+        if (
+          (b.duration !== undefined &&
+            (!Number.isInteger(b.duration) ||
+              b.duration < 10 ||
+              b.duration > 360)) ||
+          !lyrics.trim() ||
+          voice === "instrumental" ||
+          typeof b.sourceId !== "string" ||
+          !uuid.test(b.sourceId) ||
+          b.sourceId === b.id ||
+          ![1, 2].includes(b.version)
+        )
+          return send(
+            { error: "Odaberi izvornu verziju i unesi novi tekst." },
+            400,
+          );
+        const original = (
+          await run(
+            "SELECT id,state FROM sonicjobs WHERE id=? AND state IN ('ready','coverSingle')",
+            b.sourceId,
+          )
+        ).rows[0];
+        if (!original || (original.state === "coverSingle" && b.version !== 1))
+          return send({ error: "Izvorna pjesma nije dostupna." }, 404);
+        const file =
+          config.storage +
+          "/songs/tracks/sonic-" +
+          original.id +
+          "-" +
+          b.version +
+          ".mp3";
+        const head = await fetch(
+          await config.s3.sign(file, { method: "HEAD" }),
+          { redirect: "error", signal: AbortSignal.timeout(10000) },
+        );
+        if (!head.ok)
+          return send(
+            {
+              error:
+                "Izvorna snimka nije dostupna u Supabaseu. Cover nije poslan.",
+            },
+            409,
+          );
+        reference = (
+          await config.s3.sign(file + "?X-Amz-Expires=900", {
+            aws: { signQuery: true },
+          })
+        ).url;
+      }
       const tags = [
+        ...(covering
+          ? [
+              "Keep original BPM, rhythm, melody, arrangement, key and vocal phrasing. Change lyrics only.",
+            ]
+          : []),
         style.trim(),
         language === "hr" ? "Croatian" : "English",
         voice === "instrumental" ? "instrumental" : voice + " vocals",
@@ -193,20 +290,33 @@ export async function sonic(b, run, send) {
           409,
         );
       try {
-        const json = await provider("sonic/create", {
-          mv: model,
-          title: title.trim(),
-          tags,
-          custom_mode: custom,
-          make_instrumental: voice === "instrumental",
-          ...(custom ? { prompt: lyrics } : { gpt_description_prompt: tags }),
-        });
+        const json = await provider(
+          covering ? "sonic/upload-cover" : "sonic/create",
+          {
+            ...(covering
+              ? {
+                  url: reference,
+                  audio_weight: 0.95,
+                  weirdness_constraint: 0.1,
+                  vocal_gender: voice === "female" ? "f" : "m",
+                  duration: b.duration,
+                }
+              : {}),
+            mv: covering ? "chirp-v6.1" : model,
+            title: title.trim(),
+            tags,
+            custom_mode: custom,
+            make_instrumental: voice === "instrumental",
+            ...(custom ? { prompt: lyrics } : { gpt_description_prompt: tags }),
+          },
+        );
         const task = json.task_id ?? json.data?.task_id ?? json.data?.taskId;
         if (typeof task !== "string" || !/^[-\w]{1,150}$/.test(task))
           throw Error();
         await run(
-          "UPDATE sonicjobs SET task=?,state='queued' WHERE id=?",
+          "UPDATE sonicjobs SET task=?,state=? WHERE id=?",
           task,
+          covering ? "coverQueued" : "queued",
           b.id,
         );
         return send({ id: b.id });
@@ -228,7 +338,9 @@ export async function sonic(b, run, send) {
     const row = (await run("SELECT state,task FROM sonicjobs WHERE id=?", b.id))
       .rows[0];
     if (!row) return send({}, 404);
-    if (row.state === "queued") {
+    const isCover = row.state === "coverQueued";
+    let single = row.state === "coverSingle";
+    if (row.state === "queued" || isCover) {
       if (!enabled)
         return send({ error: "Provjeri postavke AIMusicAPI." }, 503);
       const json = await provider("sonic/task/" + row.task);
@@ -242,14 +354,14 @@ export async function sonic(b, run, send) {
         (Array.isArray(clips) && clips.some(failed))
       ) {
         await run(
-          "UPDATE sonicjobs SET state='failed' WHERE id=? AND state='queued'",
+          "UPDATE sonicjobs SET state='failed' WHERE id=? AND state IN ('queued','coverQueued')",
           b.id,
         );
         return send({ state: "failed" });
       }
       if (
         !Array.isArray(clips) ||
-        clips.length < 2 ||
+        clips.length < (isCover ? 1 : 2) ||
         !clips
           .slice(0, 2)
           .every(
@@ -271,10 +383,16 @@ export async function sonic(b, run, send) {
           502,
         );
       }
-      await run("UPDATE sonicjobs SET state='ready' WHERE id=?", b.id);
-    } else if (row.state !== "ready") return send({ state: row.state });
+      single = isCover && clips.length === 1;
+      await run(
+        "UPDATE sonicjobs SET state=? WHERE id=?",
+        single ? "coverSingle" : "ready",
+        b.id,
+      );
+    } else if (!single && row.state !== "ready")
+      return send({ state: row.state });
     const tracks = [];
-    for (const n of [1, 2]) {
+    for (const n of single ? [1] : [1, 2]) {
       const sign = async (extra = "") =>
         (
           await config.s3.sign(object(n) + "?X-Amz-Expires=900" + extra, {

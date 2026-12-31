@@ -43,12 +43,38 @@ global.fetch = async (input, opts) => {
     assert.equal(body.custom_mode, true);
     return Response.json({ task_id: "fixture" });
   }
-  assert.ok(url.pathname.endsWith("sonic/task/fixture"));
+  if (url.pathname.endsWith("/sonic/upload-cover")) {
+    const payload = JSON.parse(opts.body);
+    assert.equal(payload.mv, "chirp-v6.1");
+    assert.equal(payload.duration, 241);
+    assert.equal(payload.vocal_gender, "f");
+    assert.equal(payload.prompt, "I hear the sea");
+    assert.match(payload.tags, /English/);
+    assert.doesNotMatch(payload.tags, /Croatian/);
+    assert.equal(payload.audio_weight, 0.95);
+    const reference = new URL(payload.url);
+    assert.ok(stored.has(reference.origin + reference.pathname));
+    assert.match(reference.pathname, /-2.mp3$/);
+    assert.equal(reference.searchParams.get("X-Amz-Expires"), "900");
+    submitted++;
+    return Response.json({ task_id: "cover-fixture" });
+  }
+  assert.ok(
+    url.pathname.endsWith("sonic/task/fixture") ||
+      url.pathname.endsWith("sonic/task/cover-fixture"),
+  );
   polled++;
   const data = [1, 2].map((n) => ({
+    duration: 241,
+    tags: "Croatian pop, female vocals",
+    prompt: "Čujem more",
     status: "succeeded",
     audio_url: "https://audio.example.org/" + n,
   }));
+  if (url.pathname.endsWith("/cover-fixture"))
+    return Response.json({
+      data: [{ state: "succeeded", audio_url: data[0].audio_url }],
+    });
   if (polled === 1)
     data[1] = {
       status: "running",
@@ -72,6 +98,8 @@ try {
   const base = "http://127.0.0.1:5197";
   const endpoint = base + "/api/portal";
   for (const action of [
+    "sonic.source",
+    "sonic.cover",
     "sonic.history",
     "sonic.credits",
     "sonic.create",
@@ -128,6 +156,49 @@ try {
   assert.equal(ready.tracks.length, 2);
   assert.match(ready.tracks[0].download, /X-Amz-Expires=900/);
   assert.equal(polled, 2);
+  const original = sent.id;
+  const originals = [...stored];
+  const bad = {
+    ...sent,
+    action: "sonic.cover",
+    sourceId: original,
+    version: 3,
+    id: randomUUID(),
+  };
+  assert.equal((await api(bad)).status(), 400);
+  assert.equal(
+    (await api({ ...bad, sourceId: randomUUID(), version: 1 })).status(),
+    404,
+  );
+  assert.equal(submitted, 1);
+  await pane.getByText("Napravi cover · verzija 2").click();
+  await pane.getByText("Odustani od covera").waitFor();
+  assert.equal(await pane.locator("[name=language]").inputValue(), "en");
+  assert.equal(await pane.locator("[name=style]").inputValue(), "English pop");
+  await pane.locator("[name=lyrics]").fill("I hear the sea");
+  page.once("dialog", (d) => d.accept());
+  await pane.getByText(/Generiraj cover/).click();
+  await pane.getByText("Provjeri status").waitFor();
+  const history = await (await api({ action: "sonic.history" })).json();
+  assert.equal(history.songs.length, 2);
+  assert.equal(history.songs[1].id, original);
+  const cover = await (
+    await api({ action: "sonic.status", id: history.songs[0].id })
+  ).json();
+  assert.equal(cover.state, "ready");
+  assert.equal(submitted, 2);
+  assert.equal(stored.size, 3);
+  assert.equal(cover.tracks.length, 1);
+  const reopened = await (
+    await api({ action: "sonic.status", id: history.songs[0].id })
+  ).json();
+  assert.equal(reopened.tracks.length, 1);
+  const source = await (
+    await api({ action: "sonic.status", id: original })
+  ).json();
+  assert.equal(source.tracks.length, 2);
+  assert.ok(originals.every((url) => stored.has(url)));
+  console.log("Cover from version 2 saved alongside both original files PASS");
   console.log(
     "Sonic admin, confirmation, duplicate, 202, two private downloads and mobile UI PASS",
   );

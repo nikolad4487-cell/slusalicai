@@ -3,7 +3,7 @@ import "./studio.css";
 
 const states = {
   queued: "U izradi",
-  ready: "Obje verzije spremljene",
+  ready: "Spremljeno",
   failed: "Neuspjelo",
   unknown: "Provjeri ishod na AIMusicAPI prije novog slanja",
 };
@@ -16,7 +16,22 @@ type Song = {
 type Track = { url: string; download: string };
 type Props = { visible: boolean; request: (b: object) => Promise<any> };
 export default function SonicStudio({ visible, request }: Props) {
-  const [history, setHistory] = useState<{ enabled: boolean; songs: Song[] }>();
+  const [history, setHistory] = useState<{
+    enabled: boolean;
+    songs: Song[];
+    more: boolean;
+  }>();
+  const count = useRef(50);
+  const form = useRef<HTMLFormElement>(null);
+  const [cover, setCover] = useState<{
+    song: Song;
+    version: number;
+    duration?: number;
+    style: string;
+    lyrics: string;
+  }>();
+  const [language, setLanguage] = useState("en");
+  const [description, describe] = useState("");
   const [balance, setBalance] = useState<number>();
   const [voice, setVoice] = useState("female");
   const [notice, report] = useState("");
@@ -27,7 +42,10 @@ export default function SonicStudio({ visible, request }: Props) {
   const instrumental = voice === "instrumental";
   const queued = history?.songs.filter((s) => s.state === "queued") ?? [];
   async function refresh() {
-    const next = await request({ action: "sonic.history" });
+    const next = await request({
+      action: "sonic.history",
+      count: count.current,
+    });
     setHistory(next);
     return next;
   }
@@ -70,6 +88,48 @@ export default function SonicStudio({ visible, request }: Props) {
       if (h.enabled) await credits();
     });
   }, [visible]);
+  function changeLanguage(lang: string) {
+    setLanguage(lang);
+    describe((current) =>
+      current.replace(
+        /\b(Croatian|English)\b/gi,
+        lang === "en" ? "English" : "Croatian",
+      ),
+    );
+  }
+  async function startCover(song: Song, version: number) {
+    await perform(async () => {
+      let source: { style: string; lyrics: string; duration?: number } = {
+        style: "",
+        lyrics: "",
+      };
+      try {
+        source = await call({ action: "sonic.source", id: song.id, version });
+      } catch {
+        report(
+          "Podaci o izvornom tekstu nisu dostupni. Upiši opis i stihove ručno.",
+        );
+      }
+      if ((source.duration ?? 0) > 480) {
+        report("Izvorna snimka za cover smije trajati najviše 8 minuta.");
+        return;
+      }
+      const original = source.style;
+      const lang = /\bEnglish\b/i.test(original) ? "hr" : "en";
+      setLanguage(lang);
+      setVoice(/\bmale vocals\b/i.test(original) ? "male" : "female");
+      describe(
+        original
+          .replace(/,?\s*(female|male) vocals\s*$/i, "")
+          .replace(
+            /\b(Croatian|English)\b/gi,
+            lang === "en" ? "English" : "Croatian",
+          ) || "Preserve the original sound and instrumentation",
+      );
+      setCover({ song, version, ...source });
+      form.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  }
   async function check(id: string) {
     await perform(async () => {
       const result = await call({ action: "sonic.status", id });
@@ -94,9 +154,9 @@ export default function SonicStudio({ visible, request }: Props) {
         <small>AIMusicAPI · samo za administratore</small>
         <h2>Sonic v6.1</h2>
         <p>
-          Jedno generiranje daje dvije verzije. Tekst i opis šalju se servisu
-          AIMusicAPI. Zadrži Studio otvoren kako bi se obje snimke spremile u
-          privatni Supabase.
+          Nova pjesma daje dvije verzije. Cover može vratiti jednu. Tekst i opis
+          šalju se servisu AIMusicAPI. Zadrži Studio otvoren kako bi se snimke
+          spremile u privatni Supabase.
         </p>
         <div className="actions">
           <strong>Stanje kredita · {balance ?? "—"}</strong>
@@ -120,6 +180,7 @@ export default function SonicStudio({ visible, request }: Props) {
       </div>
       <div className="studioGrid">
         <form
+          ref={form}
           onSubmit={(e) => {
             e.preventDefault();
             if (
@@ -132,7 +193,13 @@ export default function SonicStudio({ visible, request }: Props) {
             const fields = Object.fromEntries(new FormData(e.currentTarget));
             if (
               !confirm(
-                "Potvrđuješ potrošnju 14 AIMusicAPI kredita za dvije verzije pjesme „" +
+                (cover
+                  ? "Poslati AIMusicAPI-ju snimku „" +
+                    cover.song.title +
+                    "” (verzija " +
+                    cover.version +
+                    ") privremenom poveznicom i potrošiti 14 kredita za cover „"
+                  : "Potvrđuješ potrošnju 14 AIMusicAPI kredita za dvije verzije pjesme „") +
                   fields.title +
                   "” na modelu Sonic v6.1?",
               )
@@ -143,15 +210,22 @@ export default function SonicStudio({ visible, request }: Props) {
               try {
                 await call({
                   ...fields,
-                  action: "sonic.create",
+                  ...(cover
+                    ? {
+                        action: "sonic.cover",
+                        sourceId: cover.song.id,
+                        version: cover.version,
+                        duration: fields.duration
+                          ? Number(fields.duration)
+                          : undefined,
+                      }
+                    : { action: "sonic.create" }),
                   id: crypto.randomUUID(),
                   voice,
                   lyrics: instrumental ? "" : fields.lyrics,
                   confirmedCredits: 14,
                 });
-                report(
-                  "Zahtjev je poslan. Obje verzije pojavit će se u povijesti.",
-                );
+                report("Zahtjev je poslan. Snimke će se pojaviti u povijesti.");
                 pause(false);
               } finally {
                 await refresh();
@@ -159,14 +233,65 @@ export default function SonicStudio({ visible, request }: Props) {
             });
           }}
         >
-          <fieldset disabled={busy}>
+          <fieldset
+            key={cover ? cover.song.id + cover.version : "new"}
+            disabled={busy}
+          >
+            {cover && (
+              <>
+                <strong>
+                  Cover · {cover.song.title} · verzija {cover.version}
+                </strong>
+                <small>
+                  Sonic koristi odabranu snimku kao uzor za tempo, ritam i
+                  aranžman. Moguća su odstupanja. Original ostaje spremljen.
+                </small>
+                <button type="button" onClick={() => setCover(undefined)}>
+                  Odustani od covera
+                </button>
+                <label>
+                  Ciljano trajanje u sekundama
+                  <input
+                    type="number"
+                    name="duration"
+                    min={10}
+                    max={360}
+                    placeholder="Automatski"
+                    defaultValue={
+                      cover.duration &&
+                      cover.duration >= 10 &&
+                      cover.duration <= 360
+                        ? Math.round(cover.duration)
+                        : undefined
+                    }
+                  />
+                  <small>
+                    Izvor do 8 minuta. Cilj od 10 do 360 sekundi je približan.
+                  </small>
+                </label>
+              </>
+            )}
             <label>
               Naslov
-              <input name="title" required maxLength={80} />
+              <input
+                name="title"
+                defaultValue={
+                  cover ? cover.song.title.slice(0, 70) + " · Cover" : ""
+                }
+                required
+                maxLength={80}
+              />
             </label>
             <label>
               Žanr i opis zvuka
               <textarea
+                {...(cover
+                  ? {
+                      value: description,
+                      onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) =>
+                        describe(e.target.value),
+                    }
+                  : {})}
                 name="style"
                 required
                 rows={4}
@@ -179,16 +304,33 @@ export default function SonicStudio({ visible, request }: Props) {
               <select value={voice} onChange={(e) => setVoice(e.target.value)}>
                 <option value="female">Ženski</option>
                 <option value="male">Muški</option>
-                <option value="instrumental">Instrumental</option>
+                {!cover && <option value="instrumental">Instrumental</option>}
               </select>
             </label>
             <label>
               Jezik
-              <select name="language">
+              <select
+                name="language"
+                {...(cover
+                  ? {
+                      value: language,
+                      onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                        changeLanguage(e.target.value),
+                    }
+                  : {})}
+              >
                 <option value="hr">Hrvatski</option>
                 <option value="en">Engleski</option>
               </select>
             </label>
+            {cover?.lyrics && (
+              <details>
+                <summary>Izvorni stihovi za usporedbu</summary>
+                <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  {cover.lyrics}
+                </p>
+              </details>
+            )}
             {!instrumental && (
               <label>
                 Stihovi
@@ -196,7 +338,12 @@ export default function SonicStudio({ visible, request }: Props) {
                   rows={12}
                   name="lyrics"
                   maxLength={5000}
-                  placeholder="Upiši vlastite stihove ili ostavi prazno za automatski tekst."
+                  required={!!cover}
+                  placeholder={
+                    cover
+                      ? "Upiši novi tekst na odabranom jeziku. Zadrži raspored strofa, refrena i sličan broj slogova."
+                      : "Upiši vlastite stihove ili ostavi prazno za automatski tekst."
+                  }
                 />
               </label>
             )}
@@ -209,7 +356,9 @@ export default function SonicStudio({ visible, request }: Props) {
                 !history?.enabled || balance === undefined || balance < 14
               }
             >
-              Generiraj dvije verzije · 14 kredita
+              {cover
+                ? "Generiraj cover · 14 kredita"
+                : "Generiraj dvije verzije · 14 kredita"}
             </button>
           </fieldset>
         </form>
@@ -226,9 +375,7 @@ export default function SonicStudio({ visible, request }: Props) {
               <h3>{s.title}</h3>
               {(s.state === "ready" || s.state === "queued") && (
                 <button disabled={busy} onClick={() => check(s.id)}>
-                  {s.state === "ready"
-                    ? "Otvori obje verzije"
-                    : "Provjeri status"}
+                  {s.state === "ready" ? "Otvori snimke" : "Provjeri status"}
                 </button>
               )}
               {player?.id === s.id && (
@@ -244,6 +391,14 @@ export default function SonicStudio({ visible, request }: Props) {
                       >
                         Preuzmi verziju {i + 1} · MP3
                       </a>
+                      <div>
+                        <button
+                          disabled={busy || !history.enabled}
+                          onClick={() => startCover(s, i + 1)}
+                        >
+                          Napravi cover · verzija {i + 1}
+                        </button>
+                      </div>
                     </div>
                   ))}
                   <small>
@@ -254,6 +409,19 @@ export default function SonicStudio({ visible, request }: Props) {
               )}
             </article>
           ))}
+          {history?.more && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                perform(async () => {
+                  count.current += 50;
+                  await refresh();
+                })
+              }
+            >
+              Prikaži starije pjesme
+            </button>
+          )}
         </div>
       </div>
     </section>
