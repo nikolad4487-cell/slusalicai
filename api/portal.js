@@ -10,7 +10,12 @@ import {
   apiVideos,
   resolveChannel,
 } from "../server/youtube.js";
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import {
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+  randomUUID,
+} from "node:crypto";
 import { homedir } from "node:os";
 
 class InputError extends Error {}
@@ -19,6 +24,7 @@ class DatabaseConfigError extends Error {}
 let db, refreshing;
 const tables = [
   aceTable,
+  "adminsessions(id TEXT PRIMARY KEY, expires BIGINT NOT NULL)",
   "ytconfig(id INTEGER PRIMARY KEY,channel TEXT)",
   "subscriptions(channel TEXT PRIMARY KEY,secret TEXT,renew BIGINT,expires BIGINT)",
   "items(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,stamp BIGINT)",
@@ -101,7 +107,7 @@ async function connect() {
     let i = 0;
     const query = sql
       .replace(
-        /\b(items|inbox|videos|sync|subscriptions|ytconfig|acesongs)\b/g,
+        /\b(items|inbox|videos|sync|subscriptions|ytconfig|acesongs|adminsessions)\b/g,
         "slusalicai.$1",
       )
       .replace(/\?/g, () => "$" + ++i);
@@ -249,7 +255,7 @@ export default async function handler(req, res) {
       process.env.CRON_SECRET &&
       req.method === "GET" &&
       req.headers.authorization === "Bearer " + process.env.CRON_SECRET;
-    const admin = !cron && !!req.headers.authorization;
+    let admin = !cron && !!req.headers.authorization;
     if (admin) {
       const key = process.env.ADMIN_PASSWORD;
       const token = Buffer.from(req.headers.authorization);
@@ -269,6 +275,82 @@ export default async function handler(req, res) {
     const sql = await database();
     const run = (sqlText, ...args) => sql.execute({ sql: sqlText, args });
     const now = Date.now();
+    const mode = req.headers["x-admin-session"];
+    if (mode) {
+      // Only explicit same-origin admin requests use the cookie. Public requests stay public.
+      if (
+        req.headers["sec-fetch-site"] &&
+        req.headers["sec-fetch-site"] !== "same-origin"
+      )
+        return send({}, 403);
+      if (mode !== "read" && req.method !== "POST") return send({}, 405);
+      const password = process.env.ADMIN_PASSWORD;
+      if (!password) return send({}, 401);
+      const ttl = 1200000;
+      const cookie = (value, age) =>
+        res.setHeader(
+          "Set-Cookie",
+          "studio_session=" +
+            value +
+            "; HttpOnly; SameSite=Strict; Path=/api/portal; Max-Age=" +
+            age +
+            (process.env.VERCEL ||
+            req.headers["x-forwarded-proto"] === "https" ||
+            req.socket?.encrypted
+              ? "; Secure"
+              : ""),
+        );
+      const digest = (value) =>
+        createHmac("sha256", password).update(value).digest("hex");
+      const token = req.headers.cookie?.match(
+        /(?:^|; *)studio_session=([a-f0-9]{64})(?:;|$)/,
+      )?.[1];
+      if (mode === "logout" || mode === "login") {
+        if (mode === "login" && !admin) return send({}, 401);
+        if (token)
+          await run("DELETE FROM adminsessions WHERE id=?", digest(token));
+        if (mode === "logout") {
+          cookie("", 0);
+          return send({ ok: true });
+        }
+        await run("DELETE FROM adminsessions WHERE expires<=?", now);
+        const fresh = randomBytes(32).toString("hex");
+        await run(
+          "INSERT INTO adminsessions(id,expires) VALUES(?,?)",
+          digest(fresh),
+          now + ttl,
+        );
+        cookie(fresh, ttl / 1000);
+        return send({ remaining: ttl });
+      }
+      if (!token) return send({ error: "Prijava je istekla." }, 401);
+      const id = digest(token);
+      if (mode === "touch") {
+        const updated = await run(
+          "UPDATE adminsessions SET expires=? WHERE id=? AND expires>? AND expires<=?",
+          now + ttl,
+          id,
+          now,
+          now + ttl,
+        );
+        if (updated.rowsAffected) {
+          cookie(token, ttl / 1000);
+          return send({ remaining: ttl });
+        }
+      }
+      const row = (
+        await run(
+          "SELECT expires FROM adminsessions WHERE id=? AND expires>?",
+          id,
+          now,
+        )
+      ).rows[0];
+      if (!row) return send({ error: "Prijava je istekla." }, 401);
+      if (mode === "touch" || mode === "resume")
+        return send({ remaining: Number(row.expires) - now });
+      if (mode !== "read") return send({}, 400);
+      admin = true;
+    }
     if (req.method === "GET") {
       if (admin)
         return send({

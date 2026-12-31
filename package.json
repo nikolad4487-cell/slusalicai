@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
-    "test": "node tests/config.mjs && node tests/youtube.mjs && node tests/websub.mjs && node tests/full-song.mjs && node tests/ace.mjs",
+    "test": "node tests/session.mjs && node tests/config.mjs && node tests/youtube.mjs && node tests/websub.mjs && node tests/full-song.mjs && node tests/ace.mjs",
     "test:browser": "npm run test:portal",
     "test:portal": "node tests/portal.mjs",
     "test:studio": "node tests/studio.mjs",

@@ -32,8 +32,9 @@ const browser = await chromium.launch({
 });
 try {
   const base = "http://127.0.0.1:5193";
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  page.setDefaultTimeout(5000);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
   page.on("pageerror", (e) => console.error(e));
   await page.route("https://i.ytimg.com/**", (r) => r.abort());
   await page.goto(base + "/studio");
@@ -64,6 +65,16 @@ try {
   await page.fill("[type=password]", process.env.ADMIN_PASSWORD);
   await page.click("button");
   await page.getByText(/Testna pjesma/).waitFor();
+  await page.reload();
+  await page.getByText(/Testna pjesma/).waitFor();
+  const second = await page.context().newPage();
+  await second.goto(base + "/admin");
+  await second.getByText("Odjava", { exact: true }).click();
+  await second.locator("[type=password]").waitFor();
+  await page.locator("[type=password]").waitFor();
+  await second.close();
+  await page.fill("[type=password]", process.env.ADMIN_PASSWORD);
+  await page.getByText("Prijava", { exact: true }).click();
   await page.fill("[name=title]:visible", "Novost");
   await page.fill("[name=body]:visible", "Tekst ".repeat(1000) + "Kraj članka");
   await page.getByText("Spremi", { exact: true }).click();

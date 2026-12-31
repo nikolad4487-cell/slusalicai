@@ -33,16 +33,20 @@ const date = (t: number) =>
     dateStyle: "medium",
     timeStyle: "short",
   });
-async function api(key = "", body?: object) {
+async function api(mode = "", body?: object, password = "") {
   const res = await fetch("/api/portal", {
     method: body ? "POST" : "GET",
     headers: {
-      ...(key ? { Authorization: "Bearer " + key } : {}),
+      ...(mode ? { "X-Admin-Session": mode } : {}),
+      ...(password ? { Authorization: "Bearer " + password } : {}),
       "Content-Type": "application/json",
     },
+    keepalive: mode === "touch",
     body: JSON.stringify(body),
   });
   const data = await res.json();
+  if (res.status === 401 && (mode === "read" || mode === "touch"))
+    window.dispatchEvent(new Event("admin-expired"));
   if (!res.ok) throw Error(data.error || "Pokušaj ponovno.");
   return data;
 }
@@ -370,6 +374,100 @@ function Admin() {
   const [key, set] = useState(""),
     [data, load] = useState<Data>(),
     [note, say] = useState("");
+  const [restoring, restore] = useState(true);
+  const signedIn = !!data;
+  async function logout() {
+    try {
+      await api("logout", {});
+      localStorage.setItem("admin-logout", String(Date.now()));
+      location.reload();
+    } catch {
+      say("Odjava nije uspjela. Provjeri vezu i pokušaj ponovno.");
+    }
+  }
+  useEffect(() => {
+    api("resume", {})
+      .then(() => update())
+      .catch(() => {})
+      .finally(() => restore(false));
+  }, []);
+  useEffect(() => {
+    if (!signedIn) return;
+    let active = true,
+      expiry = 0,
+      debounce = 0,
+      lastSent = 0,
+      dirty = false;
+    const lock = () => {
+      if (active) location.reload();
+    };
+    function schedule(ms: number) {
+      clearTimeout(expiry);
+      expiry = window.setTimeout(verify, ms);
+    }
+    async function verify() {
+      try {
+        const session = await api("resume", {});
+        if (active) schedule(session.remaining);
+      } catch {
+        lock();
+      }
+    }
+    async function touch() {
+      clearTimeout(debounce);
+      if (!dirty) return;
+      dirty = false;
+      lastSent = Date.now();
+      try {
+        const session = await api("touch", {});
+        if (active) schedule(session.remaining);
+      } catch {
+        if (active) verify();
+      }
+    }
+    function activity(e: Event) {
+      if (!e.isTrusted || document.hidden) return;
+      dirty = true;
+      clearTimeout(debounce);
+      if (Date.now() - lastSent >= 30000) void touch();
+      else debounce = window.setTimeout(touch, 1500);
+    }
+    function visibility() {
+      if (document.hidden) void touch();
+      else void verify();
+    }
+    function storage(e: StorageEvent) {
+      if (e.key === "admin-logout") lock();
+    }
+    const events = [
+      "pointerdown",
+      "pointermove",
+      "keydown",
+      "wheel",
+      "touchstart",
+      "input",
+    ];
+    events.forEach((name) =>
+      window.addEventListener(name, activity, { passive: true }),
+    );
+    window.addEventListener("storage", storage);
+    window.addEventListener("admin-expired", lock);
+    window.addEventListener("pagehide", touch);
+    window.addEventListener("pageshow", verify);
+    document.addEventListener("visibilitychange", visibility);
+    void verify();
+    return () => {
+      active = false;
+      clearTimeout(expiry);
+      clearTimeout(debounce);
+      events.forEach((name) => window.removeEventListener(name, activity));
+      window.removeEventListener("storage", storage);
+      window.removeEventListener("admin-expired", lock);
+      window.removeEventListener("pagehide", touch);
+      window.removeEventListener("pageshow", verify);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [signedIn]);
   const entries =
     data?.items.filter((t) => t.kind === (release ? "Događaj" : "Objava")) ||
     [];
@@ -381,8 +479,8 @@ function Admin() {
     );
   async function update(payload?: object) {
     try {
-      if (payload) await api(key, payload);
-      load(await api(key));
+      if (payload) await api("read", payload);
+      load(await api("read"));
       say(payload ? "Spremljeno." : "");
       return true;
     } catch (e) {
@@ -393,11 +491,18 @@ function Admin() {
   return (
     <main className="admin">
       <h2>Administracija</h2>
-      {!data ? (
+      {restoring ? (
+        <p>Provjeravam prijavu…</p>
+      ) : !data ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            update();
+            api("login", {}, key)
+              .then(() => {
+                set("");
+                return update();
+              })
+              .catch((e) => say(error(e)));
           }}
         >
           <label>
@@ -425,7 +530,7 @@ function Admin() {
               {studio ? "Natrag na portal" : "Studio"}
             </button>
             {!studio && <button onClick={() => update()}>Osvježi</button>}
-            <button onClick={() => location.reload()}>Odjava</button>
+            <button onClick={logout}>Odjava</button>
           </div>
           <div hidden={!studio}>
             {opened && (
@@ -439,12 +544,12 @@ function Admin() {
                   </button>
                 </div>
                 <div hidden={cloud}>
-                  <Studio compose={(body) => api(key, body)} />
+                  <Studio compose={(body) => api("read", body)} />
                 </div>
                 <div hidden={!cloud}>
                   <CloudStudio
                     visible={studio && cloud}
-                    request={(body) => api(key, body)}
+                    request={(body) => api("read", body)}
                   />
                 </div>
               </Suspense>
