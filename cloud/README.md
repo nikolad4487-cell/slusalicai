@@ -58,3 +58,16 @@ Pokreni Redeploy. Backend u privatnoj shemi Supabasea automatski stvara tablicu 
 - Za instrumental odaberi opciju Instrumental. Prazni stihovi uz odabran vokal aktiviraju ACE-ov model za pisanje stihova. Odabir glasa, trajanja i izgovora je uputa modelu. Rezultat može odstupati. Unos je ograničen na 4095 znakova i nema automatskog rezanja. Titlovi su dostupni lokalno nakon preuzimanja snimke.
 - GPU L40S obrađuje po jedan zadatak. Modal zadržava topli spremnik oko 60 sekundi. Zahtjevi mogu čekati u redu. Zatvaranje preglednika ne prekida obradu. Osvježavanje statusa ne pokreće novo generiranje. Pri nepoznatom ishodu provjeri Modal i Supabase Storage prije ponovnog slanja.
 - Za Modal dnevna granica odnosi se na pokušaje slanja kroz portal, uključujući neuspjele zahtjeve, po UTC danu. Ne ograničava iznos na računu. Izravni pozivi s Modal vjerodajnicama zaobilaze Vercel pa ih čuvaj kao tajne.
+
+## Sonic v6.1 preko AIMusicAPI-ja
+
+U Vercelu za Production postavi sljedeće varijable i ponovno objavi projekt.
+
+- **Secret** — `AIMUSICAPI_KEY`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`
+- **Config** — `AIMUSICAPI_MODEL=sonic-v6-1`, `STORAGE_ENDPOINT`, `STORAGE_REGION`
+
+Koristi isti privatni bucket `songs`. Sonic radi neovisno o HF_TOKEN i postavkama Modala. U administraciji otvori Studio → Sonic v6.1. Provjera stanja kredita ne pokreće generiranje. Procjena od 14 kredita za dvije verzije temelji se na dostavljenom cjeniku. Stvarnu naplatu određuje AIMusicAPI. Ograničenje ACE_DAILY_LIMIT vrijedi samo za ACE-Step.
+
+Nakon potvrde Studio šalje naslov, opis, stihove i odabir vokala i jezika vanjskom servisu. U bazi čuva naslov, vrijeme, identifikator zahtjeva i status. Dok je kartica Sonic otvorena, Studio do 15 minuta provjerava dovršetak i sprema dvije završne MP3 snimke. Ako zatvoriš Studio, ponovno ga otvori što prije i odaberi **Provjeri status**. Zahtjev s nepoznatim ishodom provjeri u AIMusicAPI nadzornoj ploči prije novog slanja. Potpisane poveznice vrijede 15 minuta.
+
+Pokreni `npm run test:sonic` za lokalnu provjeru sa simuliranim odgovorima bez potrošnje kredita.

@@ -1,15 +1,18 @@
 import { AwsClient } from "aws4fetch";
 
 export function hfConfig() {
+  const storage = storageConfig();
+  const token = process.env.HF_TOKEN?.trim();
+  return storage && token ? { ...storage, token, hf: true } : null;
+}
+export function storageConfig() {
   const {
-    HF_TOKEN,
     STORAGE_ENDPOINT,
     STORAGE_REGION,
     STORAGE_ACCESS_KEY_ID,
     STORAGE_SECRET_ACCESS_KEY,
   } = process.env;
   if (
-    !HF_TOKEN?.trim() ||
     !STORAGE_REGION ||
     !STORAGE_ACCESS_KEY_ID ||
     !STORAGE_SECRET_ACCESS_KEY ||
@@ -19,8 +22,6 @@ export function hfConfig() {
   )
     return null;
   return {
-    hf: true,
-    token: HF_TOKEN.trim(),
     storage: STORAGE_ENDPOINT.replace(/\/$/, ""),
     s3: new AwsClient({
       service: "s3",

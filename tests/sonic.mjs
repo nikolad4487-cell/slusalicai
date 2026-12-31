@@ -1,0 +1,137 @@
+import { createServer } from "vite";
+import { chromium } from "playwright";
+import { randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
+Object.assign(process.env, {
+  ADMIN_PASSWORD: randomUUID(),
+  PORTAL_TEST_MEMORY: "1",
+  SUPABASE_DB_URL: "",
+  AIMUSICAPI_KEY: "private_fixture",
+  AIMUSICAPI_MODEL: "sonic-v6-1",
+  STORAGE_ENDPOINT: "https://test.storage.supabase.co/storage/v1/s3",
+  STORAGE_REGION: "eu-west-1",
+  STORAGE_ACCESS_KEY_ID: "example",
+  STORAGE_SECRET_ACCESS_KEY: "example",
+});
+let submitted = 0,
+  polled = 0;
+const stored = new Set();
+global.fetch = async (input, opts) => {
+  if (input instanceof Request) {
+    assert.match(input.headers.get("authorization"), /^AWS4/);
+    if (input.method === "HEAD")
+      return new Response(null, { status: stored.has(input.url) ? 200 : 404 });
+    assert.equal(input.method, "PUT");
+    assert.match(await input.text(), /^ID3/);
+    stored.add(input.url);
+    return new Response(null);
+  }
+  const url = new URL(input);
+  if (url.host === "audio.example.org") {
+    assert.ok(!opts.headers?.Authorization);
+    return new Response("ID3fixture");
+  }
+  assert.equal(url.host, "api.aimusicapi.ai");
+  assert.equal(opts.headers.Authorization, "Bearer private_fixture");
+  if (url.pathname.endsWith("/get-credits"))
+    return Response.json({ data: { credits: 30 - submitted * 14 } });
+  if (url.pathname.endsWith("/sonic/create")) {
+    submitted++;
+    const body = JSON.parse(opts.body);
+    assert.equal(body.mv, "sonic-v6-1");
+    assert.equal(body.prompt, "Čujem more");
+    assert.equal(body.custom_mode, true);
+    return Response.json({ task_id: "fixture" });
+  }
+  assert.ok(url.pathname.endsWith("sonic/task/fixture"));
+  polled++;
+  const data = [1, 2].map((n) => ({
+    status: "succeeded",
+    audio_url: "https://audio.example.org/" + n,
+  }));
+  if (polled === 1)
+    data[1] = {
+      status: "running",
+      stream_audio_url: "https://audio.example.org/preview",
+    };
+  return Response.json(
+    { data, code: 200 },
+    { status: polled === 1 ? 202 : 200 },
+  );
+};
+const server = await createServer({
+  server: { host: "127.0.0.1", port: 5197, strictPort: true },
+});
+await server.listen();
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+  args: ["--no-sandbox"],
+});
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const base = "http://127.0.0.1:5197";
+  const endpoint = base + "/api/portal";
+  for (const action of [
+    "sonic.history",
+    "sonic.credits",
+    "sonic.create",
+    "sonic.status",
+  ])
+    assert.equal(
+      (await page.request.post(endpoint, { data: { action } })).status(),
+      401,
+    );
+  const api = (data) =>
+    page.request.post(endpoint, {
+      data,
+      headers: { "X-Admin-Session": "read" },
+    });
+  let sent;
+  page.on("request", (r) => {
+    if (r.url() === endpoint && r.postDataJSON()?.action === "sonic.create")
+      sent = r.postDataJSON();
+  });
+  await page.goto(base + "/admin");
+  await page.fill("[type=password]", process.env.ADMIN_PASSWORD);
+  await page.getByText("Prijava", { exact: true }).click();
+  await page.getByText("Studio", { exact: true }).click();
+  await page.getByRole("button", { name: "Sonic v6.1" }).click();
+  const pane = page.locator(".studio:visible");
+  await pane.getByText("Stanje kredita · 30").waitFor();
+  await pane.locator("[name=title]").fill("More");
+  await pane.locator("[name=style]").fill("Pop");
+  await pane.getByLabel("Stihovi").fill("Čujem more");
+  const create = pane.getByText(/Generiraj dvije/);
+  page.once("dialog", (d) => d.dismiss());
+  await create.click();
+  assert.equal(submitted, 0);
+  page.once("dialog", (d) => d.accept());
+  await create.click();
+  await pane.getByText("Provjeri status").waitFor();
+  assert.equal((await api({ ...sent, confirmedCredits: 0 })).status(), 400);
+  assert.equal((await api(sent)).status(), 409);
+  await pane
+    .getByText("Preuzmi verziju 2", { exact: false })
+    .waitFor({ timeout: 30000 });
+  assert.equal(stored.size, 2);
+  assert.equal(polled, 2);
+  assert.equal(submitted, 1);
+  assert.equal(await pane.locator("audio").count(), 2);
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  const ready = await (
+    await api({ action: "sonic.status", id: sent.id })
+  ).json();
+  assert.equal(ready.tracks.length, 2);
+  assert.match(ready.tracks[0].download, /X-Amz-Expires=900/);
+  assert.equal(polled, 2);
+  console.log(
+    "Sonic admin, confirmation, duplicate, 202, two private downloads and mobile UI PASS",
+  );
+} finally {
+  await browser.close();
+  await server.close();
+}

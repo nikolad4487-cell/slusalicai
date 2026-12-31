@@ -7,6 +7,9 @@ function portal(server: Pick<ViteDevServer, "middlewares" | "config">) {
     loadEnv(server.config?.mode ?? "development", process.cwd(), [
       "ADMIN_PASSWORD",
       "ACE_MODAL_",
+      "AIMUSICAPI_",
+      "STORAGE_",
+      "HF_TOKEN",
       "ACE_DAILY_LIMIT",
       "SUPABASE_DB_URL",
       "SUPABASE_DB_CA",

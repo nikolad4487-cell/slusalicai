@@ -363,10 +363,12 @@ function Home() {
     </>
   );
 }
+const SonicStudio = lazy(() => import("./studio/SonicStudio"));
 const CloudStudio = lazy(() => import("./studio/CloudStudio"));
 const Studio = lazy(() => import("./studio/Studio"));
 function Admin() {
-  const [cloud, setCloud] = useState(false);
+  const [engine, setEngine] = useState("local");
+  const cloud = engine === "ace";
   const [studio, showStudio] = useState(false);
   const [opened, open] = useState(false);
   const [release, selectRelease] = useState(false);
@@ -536,14 +538,29 @@ function Admin() {
             {opened && (
               <Suspense fallback={<p>Učitavam Studio…</p>}>
                 <div className="tabs">
-                  <button aria-pressed={!cloud} onClick={() => setCloud(false)}>
+                  <button
+                    aria-pressed={engine === "local"}
+                    onClick={() => setEngine("local")}
+                  >
                     Lokalni Studio
                   </button>
-                  <button aria-pressed={cloud} onClick={() => setCloud(true)}>
+                  <button aria-pressed={cloud} onClick={() => setEngine("ace")}>
                     ACE-Step 1.5
                   </button>
+                  <button
+                    aria-pressed={engine === "sonic"}
+                    onClick={() => setEngine("sonic")}
+                  >
+                    Sonic v6.1
+                  </button>
                 </div>
-                <div hidden={cloud}>
+                <div hidden={engine !== "sonic"}>
+                  <SonicStudio
+                    visible={studio && engine === "sonic"}
+                    request={(body) => api("read", body)}
+                  />
+                </div>
+                <div hidden={engine !== "local"}>
                   <Studio compose={(body) => api("read", body)} />
                 </div>
                 <div hidden={!cloud}>

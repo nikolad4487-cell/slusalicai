@@ -1,3 +1,4 @@
+import { sonic, sonicTable } from "../server/sonic.js";
 import { ace, aceTable } from "../server/ace.js";
 import { compose } from "../server/compose.js";
 import { subscribe, webhook, saveVideo } from "../server/websub.js";
@@ -24,6 +25,7 @@ class DatabaseConfigError extends Error {}
 let db, refreshing;
 const tables = [
   aceTable,
+  sonicTable,
   "adminsessions(id TEXT PRIMARY KEY, expires BIGINT NOT NULL)",
   "ytconfig(id INTEGER PRIMARY KEY,channel TEXT)",
   "subscriptions(channel TEXT PRIMARY KEY,secret TEXT,renew BIGINT,expires BIGINT)",
@@ -107,7 +109,7 @@ async function connect() {
     let i = 0;
     const query = sql
       .replace(
-        /\b(items|inbox|videos|sync|subscriptions|ytconfig|acesongs|adminsessions)\b/g,
+        /\b(items|inbox|videos|sync|subscriptions|ytconfig|sonicjobs|acesongs|adminsessions)\b/g,
         "slusalicai.$1",
       )
       .replace(/\?/g, () => "$" + ++i);
@@ -410,9 +412,13 @@ export default async function handler(req, res) {
       if (!v || v.length > max) throw new InputError(k);
       return v;
     };
-    if (typeof b.action === "string" && b.action.startsWith("ace.")) {
+    if (
+      typeof b.action === "string" &&
+      (b.action.startsWith("ace.") || b.action.startsWith("sonic."))
+    ) {
       if (!admin)
         return send({ error: "Potrebna je administratorska prijava." }, 401);
+      if (b.action.startsWith("sonic.")) return await sonic(b, run, send);
       return await ace(b, run, send);
     }
     if (b.action === "pronounce") {

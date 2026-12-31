@@ -10,7 +10,8 @@
     "test:browser": "npm run test:portal",
     "test:portal": "node tests/portal.mjs",
     "test:studio": "node tests/studio.mjs",
-    "test:ace": "node tests/ace-browser.mjs"
+    "test:ace": "node tests/ace-browser.mjs",
+    "test:sonic": "node tests/sonic.mjs"
   },
   "dependencies": {
     "@echogarden/espeak-ng-emscripten": "^0.3.5",
@@ -19,11 +20,13 @@
     "@libsql/client": "^0.18.0",
     "aws4fetch": "^1.0.20",
     "fast-xml-parser": "^5.12.2",
+    "ipaddr.js": "^2.5.0",
     "lucide-react": "^0.468.0",
     "mediabunny": "^1.66.8",
     "pg": "^8.23.1",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",
