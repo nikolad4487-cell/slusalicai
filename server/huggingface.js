@@ -75,14 +75,14 @@ export function inputs(b) {
     "",
     "mp3",
     0.85,
-    true,
+    !custom, // Thinking is optional when the administrator supplies lyrics.
     2,
     0,
     0.9,
     "NO USER INPUT",
-    true,
-    true,
-    true,
+    !custom,
+    !custom,
+    !custom,
     null,
     false,
     true,
@@ -108,6 +108,15 @@ const reasons = {
   auth: "Hugging Face odbio je pristup. Provjeri HF_TOKEN i dopuštenja.",
   memory: "GPU nema dovoljno memorije. Pokušaj s kraćim trajanjem.",
   timeout: "Isteklo je vrijeme obrade na Hugging Faceu.",
+  model: "Space prijavljuje da model nije učitan ili inicijaliziran.",
+  lm: "ACE-Step prijavio je pogrešku jezičnog modela.",
+  duration: "Space je odbio zadano trajanje pjesme.",
+  missing: "Space je završio bez snimke i bez objašnjenja u statusu.",
+  reported:
+    "Space je prijavio neuspjeh generiranja bez prepoznatljivog razloga.",
+  noOutput: "ACE-Step je prijavio da nije izradio snimku.",
+  noLink: "Gradio je poslao podatke o datoteci bez dostupne poveznice.",
+  unrecognized: "Gradio je vratio neočekivan oblik rezultata.",
   empty: "ACE-Step nije vratio dostupnu audio datoteku.",
   tooLarge: "Snimka prelazi ograničenje od 50 MB za pohranu.",
   invalidAudio:
@@ -130,6 +139,19 @@ function failure(data, fallback) {
   const code =
     [
       ["quota", /quota|rate limit|too many requests/i],
+      [
+        "model",
+        /not (?:yet )?(initialized|loaded)|failed to (load|initialize) (?:the )?model/i,
+      ],
+      [
+        "lm",
+        /(?:llm|language model|lm generation).{0,32}(?:error|failed|unavailable)/i,
+      ],
+      ["duration", /invalid (?:audio )?duration|duration (?:must|should) be/i],
+      [
+        "noOutput",
+        /no (?:generated )?audio (?:was |files? )?(?:generated|returned|produced|found)/i,
+      ],
       ["memory", /out of memory/i],
       ["auth", /unauthori[sz]ed|forbidden|invalid token/i],
       ["input", /input values|arguments?|validation error|parameters?/i],
@@ -141,37 +163,73 @@ function failure(data, fallback) {
     ].find(([, pattern]) => pattern.test(text))?.[0] ?? fallback;
   return { state: "failed", code };
 }
+// Keep only file references from Gradio outputs. Never follow URLs from status text.
 function audioFile(data) {
-  if (!Array.isArray(data)) return null;
   let fallback;
-  for (const entry of data.slice(0, 9)) {
-    const group = entry?.value ?? entry;
-    for (const item of Array.isArray(group) ? group : [group]) {
-      const value = item?.value ?? item;
-      const path = typeof value === "string" ? value : value?.path;
-      const url =
-        value?.url ||
-        (typeof path === "string" && path.startsWith("/tmp/")
-          ? "/gradio_api/file=" + path
-          : path);
-      if (typeof url !== "string") continue;
-      const name = value?.orig_name || path || url;
-      if (/\.mp3(?:[?#]|$)/i.test(name) || value?.mime_type === "audio/mpeg")
-        return url;
-      if (
-        /\.(wav|flac)(?:[?#]|$)/i.test(name) ||
-        value?.mime_type?.startsWith("audio/") ||
-        /\/(?:gradio_api\/)?file=[^?#.]+(?:[?#]|$)/.test(url)
-      )
-        fallback ??= url;
+  function find(value, depth = 0) {
+    if (depth > 6 || !value) return;
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        const found = find(entry, depth + 1);
+        if (found) return found;
+      }
+      return;
     }
+    if (typeof value === "object") {
+      for (const key of ["value", "files", "audio", "file"]) {
+        const found = find(value[key], depth + 1);
+        if (found) return found;
+      }
+    }
+    const path = typeof value === "string" ? value : value.path;
+    const url =
+      value.url ||
+      (typeof path === "string" && path.startsWith("/tmp/")
+        ? "/gradio_api/file=" + path
+        : path);
+    if (
+      typeof url !== "string" ||
+      !/^(?:https:\/\/[^/]+)?\/(?:gradio_api\/)?file=/.test(url)
+    )
+      return;
+    const names = [value.orig_name, path, url].filter(
+      (n) => typeof n === "string",
+    );
+    if (
+      names.some((n) => /\.mp3(?:[?#]|$)/i.test(n)) ||
+      value.mime_type === "audio/mpeg"
+    )
+      return url;
+    if (
+      names.some((n) => /\.(?:wav|flac)(?:[?#]|$)/i.test(n)) ||
+      /^audio\//.test(value.mime_type) ||
+      !/\.[a-z0-9]{1,6}$/i.test(url.split(/[?#]/)[0].split("/").pop())
+    )
+      fallback ??= url;
   }
-  return fallback;
+  return find(data.slice(0, 9)) || fallback;
+}
+
+function statusFailure(data) {
+  const messages = [data[10], data[9]]
+    .map((v) => v?.value ?? v)
+    .filter((v) => typeof v === "string" && v.trim());
+  for (const message of messages) {
+    if (
+      /❌|input values|arguments?|timed out|timeout|error|fail|quota|exceeded|not initialized|not loaded|no audio|invalid|unavailable|forbidden|unauthorized|out of memory/i.test(
+        message,
+      )
+    )
+      return failure(message, "reported");
+  }
 }
 export async function result(stream) {
   let pending = "",
     event = "",
-    lastFile;
+    lastFile,
+    lastFailure,
+    sawFile = false,
+    sawStatus = false;
   for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
     pending += chunk;
     if (pending.length > 2000000) throw Error();
@@ -183,11 +241,41 @@ export async function result(stream) {
       const data = JSON.parse(line.slice(5));
       if (event === "error") return failure(data, "error");
       if (event === "generating" || event === "complete") {
-        lastFile = audioFile(data) || lastFile;
-        if (event === "complete")
-          return lastFile
-            ? { file: lastFile }
-            : failure(data?.[10] ?? data?.error, "empty");
+        const outputs = Array.isArray(data) ? data : data?.data;
+        if (!Array.isArray(outputs)) {
+          if (event === "complete")
+            return lastFile
+              ? { file: lastFile }
+              : failure(data?.error, "unrecognized");
+          continue;
+        }
+        lastFile = audioFile(outputs) || lastFile;
+        lastFailure = statusFailure(outputs) || lastFailure;
+        sawFile ||= outputs
+          .slice(0, 9)
+          .some((v) =>
+            Boolean(
+              v?.url ||
+              v?.path ||
+              v?.value?.path ||
+              v?.value?.orig_name ||
+              v?.orig_name,
+            ),
+          );
+        sawStatus ||= [outputs[9], outputs[10]].some(
+          (v) =>
+            typeof (v?.value ?? v) === "string" &&
+            (v?.value ?? v).trim().length > 0,
+        );
+        if (event === "complete") {
+          if (lastFile) return { file: lastFile };
+          return (
+            lastFailure || {
+              state: "failed",
+              code: sawFile ? "noLink" : sawStatus ? "empty" : "missing",
+            }
+          );
+        }
       }
     }
   }

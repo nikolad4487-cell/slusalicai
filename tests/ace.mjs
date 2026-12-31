@@ -239,3 +239,30 @@ for (let i = 0; i < 2; i++) {
 }
 assert.equal(await remaining(), 0);
 console.log("Failed attempts refunded, active jobs reserved, WAV history PASS");
+const progress = Array(11).fill(null);
+progress[9] = { value: "❌ Model not initialized hf_private" };
+const intermediate = await parseStream(
+  new Response(
+    "event: generating\ndata: " +
+      JSON.stringify(progress) +
+      "\n\nevent: complete\ndata: []\n\n",
+  ).body,
+);
+assert.deepEqual(intermediate, { state: "failed", code: "model" });
+assert.equal((await parse("complete", [])).code, "missing");
+assert.equal(
+  (
+    await parse("complete", [
+      { value: { files: [{ path: "/tmp/track.mp3" }] } },
+    ])
+  ).file,
+  "/gradio_api/file=/tmp/track.mp3",
+);
+assert.equal(
+  (await parse("complete", [{ value: { orig_name: "test.mp3" } }])).code,
+  "noLink",
+);
+const { inputs } = await import("../server/huggingface.js");
+assert.equal(inputs(sample)[32], false);
+assert.equal(inputs({ ...sample, lyrics: "" })[32], true);
+console.log("ACE intermediate status, nested files and custom mode PASS");
