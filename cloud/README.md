@@ -2,15 +2,17 @@
 
 Generator se otvara nakon prijave na `/admin` kroz **Studio → ACE-Step 1.5**. Javni obrazac narudžbe ne pokreće GPU. Lokalni Studio ostaje dostupan bez Modala. Za aktivaciju treba jednom postaviti infrastrukturu ispod. GitHub i Vercel sami ne objavljuju Modal aplikaciju.
 
-## 1. Privatni Cloudflare R2
+## 1. Privatni Supabase Storage
 
-U Cloudflare R2 stvori spremnik za pjesme. Ne uključuj javni pristup ni r2.dev. Stvori S3 vjerodajnice s pravom čitanja i pisanja objekata samo u tom spremniku. U Modalu otvori **Secrets** i dodaj vlastiti secret naziva `slusalicai-r2` s četiri vrijednosti.
+U projektu otvori Storage i stvori privatni bucket `songs`. U postavkama Storagea uključi S3 ako je potrebno i izradi S3 ključ. U Modalu pod **Secrets → Custom** spremi `slusalicai-storage` s četiri vrijednosti.
 
-- `R2_ACCOUNT_ID` je identifikator Cloudflare računa.
-- `R2_BUCKET` je naziv privatnog spremnika.
-- `R2_ACCESS_KEY_ID` i `R2_SECRET_ACCESS_KEY` su R2 pristupni podaci za S3.
+- `STORAGE_ENDPOINT` je cijeli S3 Endpoint iz Supabasea, uključujući `/storage/v1/s3`.
+- `STORAGE_REGION` je Region iz istog prikaza.
+- `STORAGE_ACCESS_KEY_ID` i `STORAGE_SECRET_ACCESS_KEY` su Access Key ID i Secret Access Key.
 
-Spremnik koristi standardni R2 endpoint. Modal sprema audio pod `songs/<uuid>.mp3` ili `.wav`. Pristupne poveznice traju 15 minuta. Svaka osoba kojoj pošalješ takvu poveznicu može je koristiti do isteka.
+S3 ključevi imaju pristup svim spremnicima projekta i zaobilaze RLS. Čuvaj ih samo na poslužitelju. Nemoj ih slati u chat ili spremati u repozitorij. Ne koristi lozinku baze. Za provjeru rada odaberi MP3 i 30 sekundi. Provjeri kvotu i ograničenje veličine datoteke prije izrade dugog WAV-a.
+
+Modal sprema snimke u `songs` pod `tracks/<uuid>.mp3` ili `.wav`. Svatko s potpisanom poveznicom može je koristiti do isteka nakon 15 minuta.
 
 ## 2. Modal
 
@@ -48,5 +50,5 @@ Pokreni Redeploy. Backend u privatnoj shemi Supabasea automatski stvara tablicu 
 - Bez prijave gumb mora biti skriven. API mora odbiti akcije ace.create, ace.history i ace.status bez administratorske lozinke.
 - Nakon prijave odaberi probu od 30 sekundi, hrvatski i jedan glas. Upiši vlastiti kratki tekst s riječima koje sadrže č, ć, dž, đ, š i ž. Tek potvrda u pregledniku šalje zadatak na GPU. Preslušaj početak i kraj te usporedi riječi i naglaske s unosom. Provjeri i preuzimanje. Za drugi glas ponovi test ako imaš budžet.
 - Za instrumental odaberi opciju Instrumental. Prazni stihovi uz odabran vokal aktiviraju ACE-ov model za pisanje stihova. Odabir glasa, trajanja i izgovora je uputa modelu. Rezultat može odstupati. Unos je ograničen na 4095 znakova i nema automatskog rezanja. Titlovi su dostupni lokalno nakon preuzimanja snimke.
-- GPU L40S obrađuje po jedan zadatak. Modal zadržava topli spremnik oko 60 sekundi. Zahtjevi mogu čekati u redu. Zatvaranje preglednika ne prekida obradu. Osvježavanje statusa ne pokreće novo generiranje. Pri nepoznatom ishodu provjeri Modal i R2 prije ponovnog slanja.
+- GPU L40S obrađuje po jedan zadatak. Modal zadržava topli spremnik oko 60 sekundi. Zahtjevi mogu čekati u redu. Zatvaranje preglednika ne prekida obradu. Osvježavanje statusa ne pokreće novo generiranje. Pri nepoznatom ishodu provjeri Modal i Supabase Storage prije ponovnog slanja.
 - Dnevna granica odnosi se na pokušaje slanja kroz portal, uključujući neuspjele zahtjeve, po UTC danu. Ne ograničava iznos na računu. Izravni pozivi s Modal vjerodajnicama zaobilaze Vercel pa ih čuvaj kao tajne.

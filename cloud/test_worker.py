@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from ace_modal import gateway, render
+from ace_modal import bucket, gateway, render
 
 
 class WorkerTest(unittest.TestCase):
@@ -37,8 +37,21 @@ class WorkerTest(unittest.TestCase):
                     render(dict(voice=voice, lyrics=lyrics, language="hr", format="wav",
                                 prompt="probe", genre="pop", duration=360), None, None, folder)
 
+    def test_storage_signature(self):
+        endpoint = "https://test.storage.supabase.co/storage/v1/s3"
+        with patch.dict(os.environ, STORAGE_ENDPOINT=endpoint + "/", STORAGE_REGION="eu-west-1",
+                        STORAGE_ACCESS_KEY_ID="test", STORAGE_SECRET_ACCESS_KEY="fake"):
+            client = bucket()
+            with patch.object(client, "head_object"), patch("ace_modal.bucket", return_value=client):
+                uid = str(uuid4())
+                result = gateway.local(dict(action="status", id=uid, format="mp3"))
+                for url in (result["url"], result["download"]):
+                    self.assertTrue(url.startswith(f"{endpoint}/songs/tracks/{uid}.mp3?"))
+                    self.assertIn("X-Amz-Signature=", url)
+                    self.assertIn("X-Amz-Expires=900", url)
+
     def test_private_links(self):
-        with patch.dict(os.environ, R2_BUCKET="test"), patch("ace_modal.bucket") as client:
+        with patch("ace_modal.bucket") as client:
             client.return_value.generate_presigned_url.return_value = "test"
             result = gateway.local(dict(action="status", id=str(uuid4()), format="mp3"))
             self.assertEqual(result["state"], "ready")

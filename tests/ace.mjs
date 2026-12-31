@@ -61,10 +61,11 @@ global.fetch = async (url, options) => {
     return Response.json({ job: "fake" });
   }
   assert.equal(p.job, "fake");
+  const link = `https://test.storage.supabase.co/storage/v1/s3/songs/tracks/${p.id}.${p.format}?X-Amz-Signature=test`;
   return Response.json({
     state: "ready",
-    url: "https://test.r2.cloudflarestorage.com/track",
-    download: "https://test.r2.cloudflarestorage.com/file",
+    url: link,
+    download: link,
   });
 };
 assert.equal(

@@ -149,7 +149,10 @@ export async function ace(b, run, send) {
         const u = new URL(link);
         if (
           u.protocol !== "https:" ||
-          !u.hostname.endsWith(".r2.cloudflarestorage.com")
+          u.username || u.password || u.port ||
+          !/^[a-z0-9-]+(?:\.storage)?\.supabase\.co$/.test(u.hostname) ||
+          u.pathname !== `/storage/v1/s3/songs/tracks/${song.id}.${song.format}` ||
+          !u.searchParams.get("X-Amz-Signature")
         )
           throw Error();
       }

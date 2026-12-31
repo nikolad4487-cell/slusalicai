@@ -74,8 +74,8 @@ export default function CloudStudio({
         </small>
         <h2>Nova pjesma</h2>
         <p>
-          Tekst i opis obrađuje Modal. Snimke se spremaju u privatni Cloudflare
-          R2. Pokretanje GPU-a može se naplatiti.
+          Tekst i opis obrađuje Modal. Snimke se spremaju u privatni spremnik
+          na Supabaseu. Pokretanje GPU-a može se naplatiti.
         </p>
         {history && !history.enabled && (
           <strong>
@@ -192,6 +192,7 @@ export default function CloudStudio({
             </div>
             <label>
               Format snimke
+              <small>Za duže pjesme odaberi MP3. WAV može premašiti ograničenje veličine datoteke na Supabaseu.</small>
               <select name="format" defaultValue="mp3">
                 <option value="mp3">MP3</option>
                 <option value="wav">WAV</option>

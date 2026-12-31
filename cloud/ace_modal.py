@@ -7,7 +7,7 @@ from uuid import UUID
 import modal
 
 app = modal.App("slusalicai-ace")
-secrets = [modal.Secret.from_name("slusalicai-r2")]
+secrets = [modal.Secret.from_name("slusalicai-storage")]
 storage_image = modal.Image.debian_slim(python_version="3.11").pip_install(
     "fastapi[standard]", "boto3==1.45.10"
 )
@@ -30,10 +30,10 @@ def bucket():
     from botocore.config import Config
 
     return boto3.client(
-        "s3", region_name="auto",
-        endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
-        aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-        aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+        "s3", region_name=os.environ["STORAGE_REGION"],
+        endpoint_url=os.environ["STORAGE_ENDPOINT"].rstrip("/"),
+        aws_access_key_id=os.environ["STORAGE_ACCESS_KEY_ID"],
+        aws_secret_access_key=os.environ["STORAGE_SECRET_ACCESS_KEY"],
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
                       request_checksum_calculation="when_required"),
     )
@@ -42,7 +42,7 @@ def bucket():
 def object_key(payload):
     if payload["format"] not in ("wav", "mp3"):
         raise ValueError("Invalid format")
-    return f"songs/{UUID(payload['id'])}.{payload['format']}"
+    return f"tracks/{UUID(payload['id'])}.{payload['format']}"
 
 
 def render(payload, dit, lm, directory):
@@ -105,7 +105,7 @@ class Studio:
         with TemporaryDirectory() as directory:
             file = render(payload, self.dit, self.lm, directory)
             mime = "audio/mpeg" if payload["format"] == "mp3" else "audio/wav"
-            bucket().upload_file(str(file), os.environ["R2_BUCKET"], key,
+            bucket().upload_file(str(file), "songs", key,
                                  ExtraArgs={"ContentType": mime})
         return True
 
@@ -128,7 +128,7 @@ def gateway(payload: dict):
     if payload["action"] != "status":
         raise HTTPException(400)
     s3 = bucket()
-    args = {"Bucket": os.environ["R2_BUCKET"], "Key": key}
+    args = {"Bucket": "songs", "Key": key}
     try:
         s3.head_object(**args)
     except ClientError as error:

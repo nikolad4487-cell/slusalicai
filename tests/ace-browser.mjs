@@ -12,6 +12,7 @@ Object.assign(process.env, {
   ACE_DAILY_LIMIT: "1",
 });
 let sent;
+const track = () => `https://test.storage.supabase.co/storage/v1/s3/songs/tracks/${sent.id}.wav?X-Amz-Signature=test`;
 global.fetch = async (url, options) => {
   assert.equal(url.host, "test.modal.run");
   const body = JSON.parse(options.body);
@@ -21,8 +22,8 @@ global.fetch = async (url, options) => {
   }
   return Response.json({
     state: "ready",
-    url: "https://test.r2.cloudflarestorage.com/audio",
-    download: "https://test.r2.cloudflarestorage.com/example.wav",
+    url: track(),
+    download: track(),
   });
 };
 const server = await createServer({
@@ -36,7 +37,7 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(15000);
-  await page.route("https://test.r2.cloudflarestorage.com/**", (r) =>
+  await page.route("https://test.storage.supabase.co/**", (r) =>
     r.abort(),
   );
   await page.goto("http://127.0.0.1:5196/admin");
@@ -61,7 +62,7 @@ try {
   assert.equal(sent.format, "wav");
   assert.equal(
     await pane.locator("audio").getAttribute("src"),
-    "https://test.r2.cloudflarestorage.com/audio",
+    track(),
   );
   assert.ok(await pane.getByText("Pokreni ACE-Step").isDisabled());
   assert(
