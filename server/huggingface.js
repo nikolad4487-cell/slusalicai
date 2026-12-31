@@ -108,7 +108,10 @@ const reasons = {
   auth: "Hugging Face odbio je pristup. Provjeri HF_TOKEN i dopuštenja.",
   memory: "GPU nema dovoljno memorije. Pokušaj s kraćim trajanjem.",
   timeout: "Isteklo je vrijeme obrade na Hugging Faceu.",
-  empty: "ACE-Step završio je bez dostupne MP3 snimke.",
+  empty: "ACE-Step nije vratio dostupnu audio datoteku.",
+  tooLarge: "Snimka prelazi ograničenje od 50 MB za pohranu.",
+  invalidAudio:
+    "Space je vratio datoteku bez prepoznatljivog MP3, WAV ili FLAC sadržaja.",
   error: "Hugging Face vratio je pogrešku bez prepoznatljivog uzroka.",
 };
 export function failureReason(code) {
@@ -140,17 +143,30 @@ function failure(data, fallback) {
 }
 function audioFile(data) {
   if (!Array.isArray(data)) return null;
-  const extras = data[8]?.value ?? data[8];
-  for (const entry of [
-    ...data.slice(0, 8),
-    ...(Array.isArray(extras) ? extras : []),
-  ]) {
-    const value = entry?.value ?? entry;
-    const url = value?.url ?? (typeof value === "string" ? value : null);
-    if (url && /\.mp3(?:[?#]|$)/i.test(url)) return url;
-    if (value?.path?.startsWith("/tmp/") && /\.mp3$/i.test(value.path))
-      return "/gradio_api/file=" + value.path;
+  let fallback;
+  for (const entry of data.slice(0, 9)) {
+    const group = entry?.value ?? entry;
+    for (const item of Array.isArray(group) ? group : [group]) {
+      const value = item?.value ?? item;
+      const path = typeof value === "string" ? value : value?.path;
+      const url =
+        value?.url ||
+        (typeof path === "string" && path.startsWith("/tmp/")
+          ? "/gradio_api/file=" + path
+          : path);
+      if (typeof url !== "string") continue;
+      const name = value?.orig_name || path || url;
+      if (/\.mp3(?:[?#]|$)/i.test(name) || value?.mime_type === "audio/mpeg")
+        return url;
+      if (
+        /\.(wav|flac)(?:[?#]|$)/i.test(name) ||
+        value?.mime_type?.startsWith("audio/") ||
+        /\/(?:gradio_api\/)?file=[^?#.]+(?:[?#]|$)/.test(url)
+      )
+        fallback ??= url;
+    }
   }
+  return fallback;
 }
 export async function result(stream) {
   let pending = "",
@@ -310,7 +326,8 @@ export async function diagnose({ token, s3, storage }) {
 
 export async function hfRemote(config, b) {
   const { s3, storage, token } = config;
-  const object = storage + "/songs/tracks/" + b.id + ".mp3";
+  let format = b.format;
+  const object = () => storage + "/songs/tracks/" + b.id + "." + format;
   const headers = { Authorization: "Bearer " + token };
   const get = (url, options = {}, ms = 15000) =>
     fetch(url, {
@@ -319,16 +336,17 @@ export async function hfRemote(config, b) {
       signal: AbortSignal.timeout(ms),
     });
   const signed = async (method, opts = {}) =>
-    get(await s3.sign(object, { method, ...opts }), {}, 30000);
+    get(await s3.sign(object(), { method, ...opts }), {}, 30000);
   async function links() {
     const sign = async (extra = "") =>
       (
-        await s3.sign(object + "?X-Amz-Expires=900" + extra, {
+        await s3.sign(object() + "?X-Amz-Expires=900" + extra, {
           aws: { signQuery: true },
         })
       ).url;
     return {
       state: "ready",
+      format,
       url: await sign(),
       download: await sign("&response-content-disposition=attachment"),
     };
@@ -375,13 +393,25 @@ export async function hfRemote(config, b) {
   let size = 0;
   for await (const chunk of audio.body) {
     size += chunk.length;
-    if (size > 50_000_000) throw Error();
+    if (size > 50_000_000) return { state: "failed", code: "tooLarge" };
     chunks.push(chunk);
   }
-  if (!size) throw Error();
+  const body = Buffer.concat(chunks);
+  const marker = body.toString("ascii", 0, 4);
+  if (marker === "RIFF" && body.toString("ascii", 8, 12) === "WAVE")
+    format = "wav";
+  else if (marker === "fLaC") format = "flac";
+  else if (
+    marker.startsWith("ID3") ||
+    (body[0] === 255 && (body[1] & 0xe0) === 0xe0)
+  )
+    format = "mp3";
+  else return { state: "failed", code: "invalidAudio" };
   const put = await signed("PUT", {
-    body: Buffer.concat(chunks),
-    headers: { "Content-Type": "audio/mpeg" },
+    body,
+    headers: {
+      "Content-Type": format === "mp3" ? "audio/mpeg" : "audio/" + format,
+    },
   });
   if (!put.ok) throw Error();
   return links();

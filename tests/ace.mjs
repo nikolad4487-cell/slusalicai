@@ -102,7 +102,7 @@ global.fetch = async (url, options) => {
     assert.equal(new URL(url.url).hostname, "test.storage.supabase.co");
     assert.match(url.headers.get("authorization"), /^AWS4/);
     if (url.method === "PUT") {
-      assert.equal(await url.text(), "test audio");
+      assert.equal(await url.text(), "ID3test audio");
       uploaded = true;
     }
     return new Response(null, { status: uploaded ? 200 : 404 });
@@ -139,7 +139,7 @@ global.fetch = async (url, options) => {
     return new Response(
       'event: heartbeat\ndata: null\n\nevent: complete\ndata: [{"url":"/gradio_api/file=test.mp3"}]\n\n',
     );
-  return new Response("test audio", {
+  return new Response("ID3test audio", {
     headers: { "Content-Type": "audio/mpeg" },
   });
 };
@@ -197,3 +197,45 @@ assert.match(diagnostics.body.checks[1], /16 .*raspon/);
 assert.equal(requests, 2);
 assert.equal((await parse("error", null)).code, "hidden");
 console.log("Admin-only diagnostics without submission PASS");
+const remaining = async () =>
+  (await invoke({ action: "ace.history" })).body.remaining;
+assert.equal(await remaining(), 1);
+for (let i = 0; i < 2; i++) {
+  const retry = await invoke({ ...sample, format: "mp3", duration: 360 });
+  assert.equal(retry.statusCode, 200);
+  assert.equal(await remaining(), 0);
+  assert.equal(
+    (await invoke({ action: "ace.status", id: retry.body.id })).body.state,
+    "failed",
+  );
+  assert.equal(await remaining(), 1);
+}
+assert.equal(
+  (await parse("complete", [{ value: { path: "/tmp/track.wav" } }])).file,
+  "/gradio_api/file=/tmp/track.wav",
+);
+global.fetch = async (url, options) => {
+  if (url instanceof Request && url.method === "PUT") {
+    assert.match(url.url, /\.wav$/);
+    assert.equal(url.headers.get("content-type"), "audio/wav");
+    uploaded = true;
+    return new Response(null);
+  }
+  if (String(url).endsWith("/fixture"))
+    return new Response(
+      'event: complete\ndata: [{"url":"/gradio_api/file=track.wav"}]\n\n',
+    );
+  if (String(url).endsWith(".wav"))
+    return new Response("RIFF1234WAVEdata", {
+      headers: { "Content-Type": "audio/wav" },
+    });
+  return previous(url, options);
+};
+const wav = await invoke({ ...sample, format: "mp3", duration: 360 });
+for (let i = 0; i < 2; i++) {
+  const response = await invoke({ action: "ace.status", id: wav.body.id });
+  assert.equal(response.body.format, "wav");
+  assert.match(response.body.url, /\.wav\?/);
+}
+assert.equal(await remaining(), 0);
+console.log("Failed attempts refunded, active jobs reserved, WAV history PASS");

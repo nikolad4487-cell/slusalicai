@@ -59,6 +59,12 @@ export default function CloudStudio({
         },
     );
     if (result.state === "failed" || result.state === "ready") report("");
+    if (
+      result.state === "failed" ||
+      result.state === "unknown" ||
+      result.state === "ready"
+    )
+      await refresh();
     if (listen && result.state === "ready") play({ ...result, id });
   }
   useEffect(() => {
@@ -239,7 +245,7 @@ export default function CloudStudio({
                 </small>
               )}
               <select name="format" defaultValue="mp3">
-                <option value="mp3">MP3</option>
+                <option value="mp3">MP3 (ako je dostupan)</option>
                 {!history?.hf && <option value="wav">WAV</option>}
               </select>
             </label>
@@ -269,7 +275,17 @@ export default function CloudStudio({
               Pokreni ACE-Step
             </button>
             <span>
-              Preostalo zahtjeva danas (UTC) · {history?.remaining ?? "…"}
+              {history?.hf
+                ? "Preostalo pjesama danas (UTC)"
+                : "Preostalo zahtjeva danas (UTC)"}{" "}
+              · {history?.remaining ?? "…"}
+              {history?.hf && (
+                <small>
+                  Pjesme u izradi privremeno zauzimaju mjesto. Neuspjeli
+                  pokušaji ga oslobađaju. Hugging Face zasebno mjeri GPU
+                  vrijeme.
+                </small>
+              )}
             </span>
           </fieldset>
         </form>

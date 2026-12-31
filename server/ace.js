@@ -53,6 +53,10 @@ export async function ace(b, run, send) {
   const enabled = Boolean(config && Number.isInteger(limit) && limit > 0);
   const now = Date.now(),
     day = new Date(now).toISOString().slice(0, 10);
+  // Reserve queued jobs. Keep the paid Modal attempt cap unchanged.
+  const counted = hf
+    ? "COUNT(CASE WHEN state IN ('queued','ready') THEN 1 END)"
+    : "COUNT(*)";
   if (b.action === "ace.history") {
     const songs = (
       await run(
@@ -60,7 +64,7 @@ export async function ace(b, run, send) {
       )
     ).rows;
     const used = Number(
-      (await run("SELECT COUNT(*) AS used FROM acesongs WHERE daykey=?", day))
+      (await run(`SELECT ${counted} AS used FROM acesongs WHERE daykey=?`, day))
         .rows[0].used,
     );
     return send({
@@ -103,7 +107,7 @@ export async function ace(b, run, send) {
     const id = randomUUID();
     // The unique day/slot pair also protects the daily cap across Vercel instances.
     const claim = await run(
-      "INSERT INTO acesongs(id,title,stamp,daykey,slot,format,duration,state) SELECT ?,?,?,?,COUNT(*)+1,?,?,'queued' FROM acesongs WHERE daykey=? HAVING COUNT(*)<? ON CONFLICT DO NOTHING",
+      `INSERT INTO acesongs(id,title,stamp,daykey,slot,format,duration,state) SELECT ?,?,?,?,COUNT(*)+1,?,?,'queued' FROM acesongs WHERE daykey=? HAVING ${counted}<? ON CONFLICT DO NOTHING`,
       id,
       title.trim(),
       now,
@@ -171,7 +175,10 @@ export async function ace(b, run, send) {
     });
     if (!["ready", "queued", "failed", "unknown"].includes(result.state))
       throw Error();
+    const format =
+      backend.hf && result.state === "ready" ? result.format : song.format;
     if (result.state === "ready") {
+      if (!["wav", "mp3", "flac"].includes(format)) throw Error();
       for (const link of [result.url, result.download]) {
         const u = new URL(link);
         if (
@@ -180,8 +187,7 @@ export async function ace(b, run, send) {
           u.password ||
           u.port ||
           !/^[a-z0-9-]+(?:\.storage)?\.supabase\.co$/.test(u.hostname) ||
-          u.pathname !==
-            `/storage/v1/s3/songs/tracks/${song.id}.${song.format}` ||
+          u.pathname !== `/storage/v1/s3/songs/tracks/${song.id}.${format}` ||
           !u.searchParams.get("X-Amz-Signature")
         )
           throw Error();
@@ -197,13 +203,14 @@ export async function ace(b, run, send) {
     }
     if (result.state !== song.state)
       await run(
-        "UPDATE acesongs SET state=? WHERE id=?",
+        "UPDATE acesongs SET state=?,format=? WHERE id=?",
         result.state,
+        format,
         song.id,
       );
     return send(
       result.state === "ready"
-        ? { state: "ready", url: result.url, download: result.download }
+        ? { state: "ready", format, url: result.url, download: result.download }
         : { state: result.state },
     );
   } catch {
