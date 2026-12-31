@@ -197,10 +197,22 @@ function layout(config, values) {
   if (!fn) return { issue: "Nedostaje generation_wrapper." };
   const ids = fn.inputs;
   const components = new Map(config.components.map((c) => [c.id, c]));
-  const data = values.slice();
-  if (ids.length === 49) data.splice(40, 1);
-  else if (ids.length !== 50)
-    return { issue: "Neočekivan broj polja: " + ids.length };
+  // Gradio 6.2 REST validates the full positional list, including skip_api blocks.
+  const exposed = values.filter((_, index) => index !== 40);
+  let index = 0;
+  const data = ids.map((id) => {
+    const c = components.get(id);
+    return c?.skip_api || c?.type === "state" ? null : exposed[index++];
+  });
+  if (index !== exposed.length)
+    return {
+      issue:
+        "Broj javnih polja: " +
+        index +
+        " od " +
+        ids.length +
+        " (očekivano 49).",
+    };
   const issues = [];
   ids.forEach((id, i) => {
     const component = components.get(id);
@@ -227,11 +239,10 @@ function layout(config, values) {
     )
       issues.push(i + " (izbor)");
   });
-  const state = ids.findIndex((id) => components.get(id)?.type === "state");
+
   return {
     data,
-    summary:
-      ids.length + " polja, State " + (state < 0 ? "nije pronađen" : state),
+    summary: ids.length + " polja, javnih " + index,
     issue: issues.length ? "Provjeri polja " + issues.join(", ") : "",
   };
 }

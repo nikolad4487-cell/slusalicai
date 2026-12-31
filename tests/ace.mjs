@@ -111,11 +111,12 @@ global.fetch = async (url, options) => {
   if (String(url).startsWith("https://huggingface.co/api/"))
     return Response.json({ host });
   if (String(url).endsWith("/config")) {
-    const ids = Array.from({ length: 50 }, (_, id) => id);
+    const ids = Array.from({ length: 54 }, (_, id) => id);
     return Response.json({
       dependencies: [{ api_name: "generation_wrapper", inputs: ids }],
       components: ids.map((id) => ({
         id,
+        skip_api: id >= 50,
         type: id === 40 ? "state" : "textbox",
         props: id === 16 ? { minimum: 2 } : {},
       })),
@@ -125,8 +126,9 @@ global.fetch = async (url, options) => {
   if (options.method === "POST") {
     requests++;
     const { data } = JSON.parse(options.body);
-    assert.equal(data.length, 50);
+    assert.equal(data.length, 54);
     assert.equal(data[40], null);
+    assert.deepEqual(data.slice(50), [null, null, null, null]);
     assert.equal(data[5], sample.lyrics);
     assert.equal(data[9], "hr");
     assert.equal(data[15], 360);
