@@ -17,6 +17,7 @@
     "@fontsource-variable/manrope": "^6.0.0",
     "@huggingface/transformers": "^3.8.1",
     "@libsql/client": "^0.18.0",
+    "aws4fetch": "^1.0.20",
     "fast-xml-parser": "^5.12.2",
     "lucide-react": "^0.468.0",
     "mediabunny": "^1.66.8",

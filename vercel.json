@@ -23,6 +23,7 @@
   ],
   "functions": {
     "api/portal.js": {
+      "maxDuration": 300,
       "includeFiles": "node_modules/@echogarden/espeak-ng-emscripten/espeak-ng.data"
     }
   }

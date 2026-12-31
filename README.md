@@ -34,4 +34,4 @@ Pokreni `npm run test:studio` za provjeru prijave, generiranja, prijenosa i titl
 
 ## Privatni generator u oblaku
 
-U administraciji odaberi Studio → ACE-Step 1.5. [Postavljanje Modala, Supabasea i privatne pohrane pjesama](cloud/README.md). Dok ne povežeš Modal, pokretanje je isključeno.
+U administraciji odaberi Studio → ACE-Step 1.5. [Postavljanje Hugging Facea ili Modala i privatne pohrane pjesama](cloud/README.md).

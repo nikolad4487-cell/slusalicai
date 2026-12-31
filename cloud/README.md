@@ -2,6 +2,12 @@
 
 Generator se otvara nakon prijave na `/admin` kroz **Studio → ACE-Step 1.5**. Javni obrazac narudžbe ne pokreće GPU. Lokalni Studio ostaje dostupan bez Modala. Za aktivaciju treba jednom postaviti infrastrukturu ispod. GitHub i Vercel sami ne objavljuju Modal aplikaciju.
 
+## Hugging Face ZeroGPU (probno)
+
+Za rad bez Modala postavi u Vercelu za Production `HF_TOKEN` (osobni Read token) i četiri varijable `STORAGE_*` opisane ispod. Za ovu opciju unesi ih u Vercel umjesto u Modal. Koristi samo poslužiteljske varijable, bez prefiksa VITE_. Postavi `ACE_DAILY_LIMIT` za broj pokušaja dnevno po UTC-u (zadano 3) i ponovno objavi projekt. Prisutnost HF_TOKEN bira Hugging Face i isključuje slanje novih zahtjeva na Modal. Kvota ZeroGPU-a je zasebna.
+
+Admin šalje prompt i stihove javnom Spaceu ACE-Music/Ace-Step-v1.5. Ne šalji povjerljive podatke. Za prvu provjeru odaberi 30 sekundi i MP3. Studio provjerava status dok je otvoren. Provjera statusa dohvaća rezultat i sprema ga u privatni bucket songs. Ako zatvoriš Studio, otvori ga ponovno što prije jer rezultat na Spaceu može isteći. Ako provjera istekne, provjeri status prije novog generiranja. Trajanje je zahtjev modelu i ne jamči da će svi stihovi biti otpjevani. Promjene javnog API-ja ili ograničenja reda mogu prekinuti rad.
+
 ## 1. Privatni Supabase Storage
 
 U projektu otvori Storage i stvori privatni bucket `songs`. U postavkama Storagea uključi S3 ako je potrebno i izradi S3 ključ. U Modalu pod **Secrets → Custom** spremi `slusalicai-storage` s četiri vrijednosti.

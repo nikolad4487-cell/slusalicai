@@ -11,7 +11,12 @@ type Song = {
   format: string;
   state: State;
 };
-type History = { songs: Song[]; enabled: boolean; remaining: number };
+type History = {
+  hf: boolean;
+  songs: Song[];
+  enabled: boolean;
+  remaining: number;
+};
 type Link = { url: string; download: string };
 const states = {
   queued: "U redu ili u izradi",
@@ -74,12 +79,14 @@ export default function CloudStudio({
         </small>
         <h2>Nova pjesma</h2>
         <p>
-          Tekst i opis obrađuje Modal. Snimke se spremaju u privatni spremnik
-          na Supabaseu. Pokretanje GPU-a može se naplatiti.
+          {history?.hf
+            ? "Tekst i opis šalju se javnoj aplikaciji ACE-Music na Hugging Faceu. Ne unosi povjerljive podatke. Ostavi Studio otvoren do spremanja."
+            : "Tekst i opis obrađuje Modal. Pokretanje GPU-a može se naplatiti."}{" "}
+          Snimke se spremaju u privatni spremnik na Supabaseu.
         </p>
         {history && !history.enabled && (
           <strong>
-            Generiranje je isključeno. Provjeri vezu s Modalom i dnevno
+            Generiranje je isključeno. Provjeri postavke servisa i dnevno
             ograničenje na Vercelu.
           </strong>
         )}
@@ -92,7 +99,9 @@ export default function CloudStudio({
             const fields = Object.fromEntries(new FormData(e.currentTarget));
             if (
               !confirm(
-                "Poslati pjesmu na Modal? GPU se može naplatiti i ako zatvoriš stranicu.",
+                history.hf
+                  ? "Poslati tekst i opis na Hugging Face i iskoristiti dio GPU kvote?"
+                  : "Poslati pjesmu na Modal? GPU se može naplatiti i ako zatvoriš stranicu.",
               )
             )
               return;
@@ -192,10 +201,15 @@ export default function CloudStudio({
             </div>
             <label>
               Format snimke
-              <small>Za duže pjesme odaberi MP3. WAV može premašiti ograničenje veličine datoteke na Supabaseu.</small>
+              {!history?.hf && (
+                <small>
+                  Za duže pjesme odaberi MP3. WAV može premašiti ograničenje
+                  veličine datoteke na Supabaseu.
+                </small>
+              )}
               <select name="format" defaultValue="mp3">
                 <option value="mp3">MP3</option>
-                <option value="wav">WAV</option>
+                {!history?.hf && <option value="wav">WAV</option>}
               </select>
             </label>
             {!instrumental && (

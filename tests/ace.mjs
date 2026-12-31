@@ -85,3 +85,55 @@ assert.equal(history.songs[0].state, "ready");
 assert.equal(history.songs[0].job, undefined);
 assert.equal(history.remaining, 0);
 console.log("ACE admin, queue, daily limit and private history PASS");
+
+Object.assign(process.env, {
+  HF_TOKEN: "hf_fixture",
+  STORAGE_ENDPOINT: "https://test.storage.supabase.co/storage/v1/s3",
+  STORAGE_REGION: "eu-west-1",
+  STORAGE_ACCESS_KEY_ID: "test",
+  STORAGE_SECRET_ACCESS_KEY: "fake",
+  ACE_DAILY_LIMIT: "2",
+});
+let uploaded = false,
+  requests = 0;
+const host = "https://ace-music-ace-step-v1-5.hf.space";
+global.fetch = async (url, options) => {
+  if (url instanceof Request) {
+    assert.equal(new URL(url.url).hostname, "test.storage.supabase.co");
+    assert.match(url.headers.get("authorization"), /^AWS4/);
+    if (url.method === "PUT") {
+      assert.equal(await url.text(), "test audio");
+      uploaded = true;
+    }
+    return new Response(null, { status: uploaded ? 200 : 404 });
+  }
+  assert.equal(options.headers.Authorization, "Bearer hf_fixture");
+  if (String(url).startsWith("https://huggingface.co/api/"))
+    return Response.json({ host });
+  if (options.method === "POST") {
+    requests++;
+    const { data } = JSON.parse(options.body);
+    assert.equal(data.length, 49);
+    assert.equal(data[5], sample.lyrics);
+    assert.equal(data[9], "hr");
+    assert.equal(data[15], 360);
+    assert.equal(data[30], "mp3");
+    return Response.json({ event_id: "fixture" });
+  }
+  if (String(url).endsWith("/fixture"))
+    return new Response(
+      'event: heartbeat\ndata: null\n\nevent: complete\ndata: [{"url":"/gradio_api/file=test.mp3"}]\n\n',
+    );
+  return new Response("test audio", {
+    headers: { "Content-Type": "audio/mpeg" },
+  });
+};
+const start = await invoke({ ...sample, format: "mp3", duration: 360 });
+assert.equal(start.statusCode, 200, JSON.stringify(start.body));
+for (let i = 0; i < 2; i++) {
+  const response = await invoke({ action: "ace.status", id: start.body.id });
+  assert.equal(response.body.state, "ready", JSON.stringify(response.body));
+  assert.match(response.body.url, /X-Amz-Expires=900/);
+}
+assert.equal(requests, 1);
+console.log("HF queue, storage and history PASS");

@@ -1,3 +1,4 @@
+import { hfConfig, hfRemote } from "./huggingface.js";
 import { randomUUID } from "node:crypto";
 
 export const aceTable =
@@ -32,6 +33,7 @@ function connection() {
   }
 }
 async function remote(config, body) {
+  if (config.hf) return hfRemote(config, body);
   const res = await fetch(config.endpoint, {
     method: "POST",
     headers: config.headers,
@@ -45,7 +47,8 @@ async function remote(config, body) {
 const unavailable =
   "Veza s Modalom nije uspjela. Provjeri postavke i zapisnik prije novog pokušaja.";
 export async function ace(b, run, send) {
-  const config = connection();
+  const hf = Boolean(process.env.HF_TOKEN?.trim());
+  const config = hf ? hfConfig() : connection();
   const limit = Number(process.env.ACE_DAILY_LIMIT ?? 3);
   const enabled = Boolean(config && Number.isInteger(limit) && limit > 0);
   const now = Date.now(),
@@ -62,6 +65,7 @@ export async function ace(b, run, send) {
     );
     return send({
       songs,
+      hf,
       enabled,
       remaining: enabled ? Math.max(0, limit - used) : 0,
     });
@@ -82,6 +86,7 @@ export async function ace(b, run, send) {
       !["male", "female", "instrumental"].includes(voice) ||
       !["hr", "en"].includes(language) ||
       ![30, 180, 240, 300, 360].includes(duration) ||
+      (hf && format !== "mp3") ||
       !["mp3", "wav"].includes(format) ||
       (voice === "instrumental" && lyrics.trim())
     )
@@ -128,7 +133,14 @@ export async function ace(b, run, send) {
     } catch {
       // A timeout can occur after dispatch. Never automatically resubmit a paid task.
       await run("UPDATE acesongs SET state='unknown' WHERE id=?", id);
-      return send({ error: unavailable }, 502);
+      return send(
+        {
+          error: hf
+            ? "Provjeri Hugging Face, GPU kvotu i Supabase Storage. Prije ponovnog slanja provjeri status."
+            : unavailable,
+        },
+        502,
+      );
     }
   }
   if (b.action !== "ace.status" || typeof b.id !== "string")
@@ -136,7 +148,12 @@ export async function ace(b, run, send) {
   const song = (await run("SELECT * FROM acesongs WHERE id=?", b.id)).rows[0];
   if (!song) return send({}, 404);
   try {
-    const result = await remote(config, {
+    const backend = song.job?.startsWith("hf:") ? hfConfig() : connection();
+    if (!backend)
+      return send({ error: "Nedostaju postavke za ovu snimku." }, 503);
+    if (backend.hf && song.state === "failed") return send({ state: "failed" });
+    const result = await remote(backend, {
+      state: song.state,
       action: "status",
       id: song.id,
       format: song.format,
@@ -149,9 +166,12 @@ export async function ace(b, run, send) {
         const u = new URL(link);
         if (
           u.protocol !== "https:" ||
-          u.username || u.password || u.port ||
+          u.username ||
+          u.password ||
+          u.port ||
           !/^[a-z0-9-]+(?:\.storage)?\.supabase\.co$/.test(u.hostname) ||
-          u.pathname !== `/storage/v1/s3/songs/tracks/${song.id}.${song.format}` ||
+          u.pathname !==
+            `/storage/v1/s3/songs/tracks/${song.id}.${song.format}` ||
           !u.searchParams.get("X-Amz-Signature")
         )
           throw Error();
@@ -169,6 +189,13 @@ export async function ace(b, run, send) {
         : { state: result.state },
     );
   } catch {
-    return send({ error: unavailable }, 502);
+    return send(
+      {
+        error: hf
+          ? "Provjeri Hugging Face, GPU kvotu i Supabase Storage. Prije ponovnog slanja provjeri status."
+          : unavailable,
+      },
+      502,
+    );
   }
 }
