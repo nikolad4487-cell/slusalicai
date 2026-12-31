@@ -110,6 +110,18 @@ global.fetch = async (url, options) => {
   assert.equal(options.headers.Authorization, "Bearer hf_fixture");
   if (String(url).startsWith("https://huggingface.co/api/"))
     return Response.json({ host });
+  if (String(url).endsWith("/config")) {
+    const ids = Array.from({ length: 50 }, (_, id) => id);
+    return Response.json({
+      dependencies: [{ api_name: "generation_wrapper", inputs: ids }],
+      components: ids.map((id) => ({
+        id,
+        type: id === 40 ? "state" : "textbox",
+        props: id === 16 ? { minimum: 2 } : {},
+      })),
+    });
+  }
+  if (String(url).endsWith("/whoami-v2")) return Response.json({});
   if (options.method === "POST") {
     requests++;
     const { data } = JSON.parse(options.body);
@@ -176,3 +188,10 @@ assert.equal(saved.reason, status.body.reason);
 assert.equal(saved.state, "failed");
 assert.ok(!JSON.stringify(saved).includes("hf_secret"));
 console.log("HF failure history and fallback audio PASS");
+
+assert.equal((await invoke({ action: "ace.diagnose" }, false)).statusCode, 401);
+const diagnostics = await invoke({ action: "ace.diagnose" });
+assert.match(diagnostics.body.checks[1], /16 .*raspon/);
+assert.equal(requests, 2);
+assert.equal((await parse("error", null)).code, "hidden");
+console.log("Admin-only diagnostics without submission PASS");

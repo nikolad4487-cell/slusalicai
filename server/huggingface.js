@@ -97,6 +97,10 @@ export function inputs(b) {
 }
 
 const reasons = {
+  hidden: "Space nije poslao detalje pogreške. Pokreni provjeru veze.",
+  gpu: "Space je prijavio problem s dodjelom GPU-a.",
+  file: "Space je prijavio pogrešku audio datoteke.",
+  type: "Space je prijavio pogrešku vrste ulaznog podatka.",
   quota:
     "Hugging Face prijavio je ograničenje kvote. Provjeri preostalo GPU vrijeme na svom računu.",
   busy: "GPU ili red čekanja trenutačno je zauzet.",
@@ -114,6 +118,11 @@ export function failureReason(code) {
 }
 function failure(data, fallback) {
   // Never forward raw Space messages, which may contain prompts or secrets.
+  if (!data || (typeof data === "object" && !Object.values(data).some(Boolean)))
+    return {
+      state: "failed",
+      code: fallback === "error" ? "hidden" : fallback,
+    };
   const text = JSON.stringify(data);
   const code =
     [
@@ -122,6 +131,9 @@ function failure(data, fallback) {
       ["auth", /unauthori[sz]ed|forbidden|invalid token/i],
       ["input", /input values|arguments?|validation error|parameters?/i],
       ["timeout", /timeout|timed out|duration exceeded/i],
+      ["type", /TypeError|NoneType|cannot unpack/i],
+      ["file", /FileNotFound|audio file|ffmpeg/i],
+      ["gpu", /zero.?gpu|cuda|gpu allocation/i],
       ["busy", /queue is full|no gpu.*available|gpu.*busy/i],
     ].find(([, pattern]) => pattern.test(text))?.[0] ?? fallback;
   return { state: "failed", code };
@@ -166,6 +178,125 @@ export async function result(stream) {
   throw Error();
 }
 
+async function space(headers) {
+  const response = await fetch(
+    "https://huggingface.co/api/spaces/ACE-Music/Ace-Step-v1.5",
+    { headers, redirect: "error", signal: AbortSignal.timeout(12000) },
+  );
+  if (!response.ok) throw Error();
+  const { host, runtime } = await response.json();
+  if (!/^https:\/\/ace-music-ace-step-v1-?5\.hf\.space$/.test(host))
+    throw Error();
+  return { host, stage: runtime?.stage };
+}
+
+function layout(config, values) {
+  const fn = config.dependencies?.find(
+    (d) => d.api_name === "generation_wrapper",
+  );
+  if (!fn) return { issue: "Nedostaje generation_wrapper." };
+  const ids = fn.inputs;
+  const components = new Map(config.components.map((c) => [c.id, c]));
+  const data = values.slice();
+  if (ids.length === 49) data.splice(40, 1);
+  else if (ids.length !== 50)
+    return { issue: "Neočekivan broj polja: " + ids.length };
+  const issues = [];
+  ids.forEach((id, i) => {
+    const component = components.get(id);
+    if (!component) {
+      issues.push(i + " (nepoznato polje)");
+      return;
+    }
+    const { minimum, maximum, choices } = component.props ?? {};
+    const value = data[i];
+    if (
+      typeof value === "number" &&
+      ((typeof minimum === "number" && value < minimum) ||
+        (typeof maximum === "number" && value > maximum))
+    )
+      issues.push(
+        i + " (raspon " + (minimum ?? "…") + "–" + (maximum ?? "…") + ")",
+      );
+    if (
+      typeof value === "string" &&
+      value &&
+      Array.isArray(choices) &&
+      choices.length &&
+      !choices.some((c) => (Array.isArray(c) ? c[1] : c) === value)
+    )
+      issues.push(i + " (izbor)");
+  });
+  const state = ids.findIndex((id) => components.get(id)?.type === "state");
+  return {
+    data,
+    summary:
+      ids.length + " polja, State " + (state < 0 ? "nije pronađen" : state),
+    issue: issues.length ? "Provjeri polja " + issues.join(", ") : "",
+  };
+}
+
+async function schema(host, headers) {
+  const response = await fetch(host + "/config", {
+    headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw Error();
+  return response.json();
+}
+
+export async function diagnose({ token, s3, storage }) {
+  const headers = { Authorization: "Bearer " + token };
+  const checks = [];
+  async function check(name, run) {
+    try {
+      checks.push(name + " · " + (await run()));
+    } catch {
+      checks.push(name + " · provjera nije uspjela");
+    }
+  }
+  await check("HF token", async () => {
+    const r = await fetch("https://huggingface.co/api/whoami-v2", {
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    return r.ok ? "OK" : "HTTP " + r.status;
+  });
+  await check("Space", async () => {
+    const { host, stage } = await space(headers);
+    const config = await schema(host, headers);
+    const sample = inputs({
+      voice: "female",
+      language: "hr",
+      lyrics: "Test",
+      duration: 30,
+      genre: "Pop",
+      prompt: "Test",
+    });
+    const info = layout(config, sample);
+    return [
+      stage,
+      "Gradio " + (config.version ?? "?"),
+      info.summary,
+      info.issue || "parametri testa odgovaraju",
+      config.show_error === false ? "detalji pogrešaka skriveni" : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  });
+  await check("Supabase songs", async () => {
+    const req = await s3.sign(storage + "/songs", { method: "HEAD" });
+    const r = await fetch(req, {
+      signal: AbortSignal.timeout(10000),
+      redirect: "error",
+    });
+    return r.ok ? "OK (pristup spremniku)" : "HTTP " + r.status;
+  });
+  return { checks };
+}
+
 export async function hfRemote(config, b) {
   const { s3, storage, token } = config;
   const object = storage + "/songs/tracks/" + b.id + ".mp3";
@@ -196,20 +327,17 @@ export async function hfRemote(config, b) {
   if (head.status !== 404) throw Error();
   if (b.action === "status" && b.state !== "queued")
     return { state: "unknown" };
-  const meta = await get(
-    "https://huggingface.co/api/spaces/ACE-Music/Ace-Step-v1.5",
-    { headers },
-  );
-  if (!meta.ok) throw Error();
-  const host = (await meta.json()).host;
-  if (!/^https:\/\/ace-music-ace-step-v1-?5\.hf\.space$/.test(host))
-    throw Error();
+  const { host } = await space(headers);
   const api = host + "/gradio_api/call/generation_wrapper";
   if (b.action === "generate") {
+    const values = inputs(b);
+    const configData = await schema(host, headers).catch(() => null);
+    const data = configData ? layout(configData, values).data : values;
+    if (!data) throw Error();
     const response = await get(api, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ data: inputs(b) }),
+      body: JSON.stringify({ data }),
     });
     if (!response.ok) throw Error();
     const { event_id } = await response.json();

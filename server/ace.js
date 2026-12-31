@@ -1,4 +1,4 @@
-import { failureReason, hfConfig, hfRemote } from "./huggingface.js";
+import { diagnose, failureReason, hfConfig, hfRemote } from "./huggingface.js";
 import { randomUUID } from "node:crypto";
 
 export const aceTable =
@@ -75,6 +75,8 @@ export async function ace(b, run, send) {
     });
   }
   if (!config) return send({ error: "Cloud generator još nije povezan." }, 503);
+  if (b.action === "ace.diagnose" && config.hf)
+    return send(await diagnose(config));
   if (b.action === "ace.create") {
     if (!enabled) return send({ error: "Generiranje je isključeno." }, 403);
     const { title, prompt, lyrics, genre, voice, language, duration, format } =

@@ -39,6 +39,8 @@ export default function CloudStudio({
   const [notice, report] = useState(""),
     [busy, setBusy] = useState(false),
     [player, play] = useState<Link & { id: string }>();
+  const [checks, setChecks] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
   const instrumental = voice === "instrumental";
   async function refresh() {
     setHistory(await request({ action: "ace.history" }));
@@ -88,6 +90,31 @@ export default function CloudStudio({
             : "Tekst i opis obrađuje Modal. Pokretanje GPU-a može se naplatiti."}{" "}
           Snimke se spremaju u privatni spremnik na Supabaseu.
         </p>
+        {history?.hf && (
+          <>
+            <button
+              type="button"
+              disabled={checking}
+              onClick={async () => {
+                setChecking(true);
+                try {
+                  setChecks((await request({ action: "ace.diagnose" })).checks);
+                } catch (e) {
+                  setChecks([(e as Error).message]);
+                } finally {
+                  setChecking(false);
+                }
+              }}
+            >
+              {checking ? "Provjeravam…" : "Provjeri vezu bez generiranja"}
+            </button>
+            <div role="status">
+              {checks.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
+          </>
+        )}
         {history && !history.enabled && (
           <strong>
             Generiranje je isključeno. Provjeri postavke servisa i dnevno
