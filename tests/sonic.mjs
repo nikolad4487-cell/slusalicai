@@ -47,6 +47,8 @@ global.fetch = async (input, opts) => {
   }
   if (url.pathname.endsWith("/sonic/upload-cover")) {
     const payload = JSON.parse(opts.body);
+    if (rejectCover === "timeout")
+      throw new DOMException("timeout", "TimeoutError");
     if (rejectCover)
       return Response.json(
         {
@@ -65,7 +67,18 @@ global.fetch = async (input, opts) => {
     const reference = new URL(payload.url);
     assert.equal(reference.href, "https://audio.example.org/2.mp3");
     submitted++;
-    return Response.json({ task_id: "cover-fixture" });
+    return Response.json({ steps: { cover: { task_id: "cover-fixture" } } });
+  }
+  if (url.pathname.endsWith("/sonic/task/recover-fixture")) {
+    assert.equal(opts.method, "GET");
+    return Response.json({
+      data: [
+        {
+          state: "succeeded",
+          audio_url: "https://audio.example.org/recovered.mp3",
+        },
+      ],
+    });
   }
   assert.ok(
     url.pathname.endsWith("sonic/task/fixture") ||
@@ -109,6 +122,7 @@ try {
     "sonic.checkCover",
     "sonic.source",
     "sonic.cover",
+    "sonic.recover",
     "sonic.history",
     "sonic.credits",
     "sonic.create",
@@ -231,6 +245,22 @@ try {
   assert.match(error, /polje duration/);
   assert.doesNotMatch(error, /private_fixture|https|X-Amz/);
   assert.equal(stored.size, 3);
+  rejectCover = "timeout";
+  const lost = randomUUID();
+  const timeout = await api({ ...bad, id: lost, version: 2 });
+  assert.equal(timeout.status(), 502);
+  assert.match((await timeout.json()).error, /Isteklo/);
+  const rescue = { action: "sonic.recover", task: "recover-fixture", id: lost };
+  assert.equal((await api({ ...rescue, id: original })).status(), 409);
+  assert.equal((await api({ ...rescue, task: "../wrong" })).status(), 400);
+  const recovered = await (await api(rescue)).json();
+  assert.equal(recovered.tracks.length, 1);
+  assert.equal((await api(rescue)).status(), 409);
+  assert.equal(submitted, 2);
+  assert.equal(stored.size, 4);
+  console.log(
+    "Nested cover task ID and recovery after timeout without generation PASS",
+  );
   console.log("Cover from version 2 saved alongside both original files PASS");
   console.log(
     "Sonic admin, confirmation, duplicate, 202, two private downloads and mobile UI PASS",

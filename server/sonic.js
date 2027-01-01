@@ -60,6 +60,20 @@ class ProviderError extends Error {
     }
   }
 }
+const validTask = (value) =>
+  typeof value === "string" &&
+  /^[-\w]{1,150}$/.test(value) &&
+  !/^(null|undefined)$/i.test(value);
+function taskId(json) {
+  return [
+    json?.steps?.cover?.task_id,
+    json?.data?.steps?.cover?.task_id,
+    json?.task_id,
+    json?.taskId,
+    json?.data?.task_id,
+    json?.data?.taskId,
+  ].find(validTask);
+}
 async function provider(path, body) {
   const res = await fetch("https://api.aimusicapi.ai/api/v1/" + path, {
     method: body ? "POST" : "GET",
@@ -70,7 +84,7 @@ async function provider(path, body) {
     body: JSON.stringify(body),
     redirect: "error",
     cache: "no-store",
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(body ? 150000 : 25000),
   });
   const json = await res.json().catch(() => null);
   if (!res.ok) throw new ProviderError(res.status, json);
@@ -85,6 +99,7 @@ function message(e) {
     {
       400: "AIMusicAPI nije prihvatio parametre.",
       401: "Provjeri AIMUSICAPI_KEY.",
+      404: "Zadatak nije pronađen. Provjeri task_id kod podrške AIMusicAPI.",
       403: "Provjeri kredite i pristup modelu Sonic.",
       429: "Pričekaj nekoliko sekundi prije sljedeće provjere.",
     }[e.status] ||
@@ -386,6 +401,7 @@ export async function sonic(b, run, send) {
           { error: "Zahtjev je već poslan. Provjeri povijest." },
           409,
         );
+      let task;
       try {
         // Separate the lookup and paid request on the standard plan.
         if (covering) await new Promise((resolve) => setTimeout(resolve, 3100));
@@ -409,9 +425,8 @@ export async function sonic(b, run, send) {
             ...(custom ? { prompt: lyrics } : { gpt_description_prompt: tags }),
           },
         );
-        const task = json.task_id ?? json.data?.task_id ?? json.data?.taskId;
-        if (typeof task !== "string" || !/^[-\w]{1,150}$/.test(task))
-          throw Error();
+        task = taskId(json);
+        if (!task) throw Error("missingTask");
         await run(
           "UPDATE sonicjobs SET task=?,state=? WHERE id=?",
           task,
@@ -420,6 +435,15 @@ export async function sonic(b, run, send) {
         );
         return send({ id: b.id });
       } catch (e) {
+        if (task)
+          return send(
+            {
+              error:
+                "Servis je prihvatio zahtjev, ali spremanje nije potvrđeno. Sačuvaj task_id za oporavak: " +
+                task,
+            },
+            502,
+          );
         if ([400, 401, 403, 422, 429].includes(e.status)) {
           await run("UPDATE sonicjobs SET state='failed' WHERE id=?", b.id);
           return send({ error: message(e) }, e.status);
@@ -427,22 +451,71 @@ export async function sonic(b, run, send) {
         return send(
           {
             error:
-              "Ishod slanja nije poznat. Provjeri AIMusicAPI prije novog generiranja.",
+              (e.name === "TimeoutError"
+                ? "Isteklo je čekanje odgovora."
+                : e.message === "missingTask"
+                  ? "U odgovoru nedostaje task_id."
+                  : e.status
+                    ? "AIMusicAPI HTTP " + e.status + "."
+                    : "Nije potvrđen odgovor servisa.") +
+              " Ne šalji ponovno. U povijesti odaberi oporavak zadatka.",
           },
           502,
         );
       }
     }
-    if (b.action !== "sonic.status") return send({}, 400);
+    const recovering = b.action === "sonic.recover";
+    if (!recovering && b.action !== "sonic.status") return send({}, 400);
     const row = (await run("SELECT state,task FROM sonicjobs WHERE id=?", b.id))
       .rows[0];
     if (!row) return send({}, 404);
+    let recovered;
+    if (recovering) {
+      if (!enabled || !validTask(b.task))
+        return send({ error: "Provjeri task_id." }, 400);
+      if (row.state !== "unknown" || row.task)
+        return send({ error: "Ovaj zapis već ima poznat ishod." }, 409);
+      if (
+        (await run("SELECT id FROM sonicjobs WHERE task=?", b.task)).rows.length
+      )
+        return send({ error: "Taj zadatak već postoji u povijesti." }, 409);
+      // Recovery only reads an existing task, never submits a generation.
+      recovered = await provider("sonic/task/" + b.task);
+      const data = recovered.data ?? recovered;
+      const clips = Array.isArray(data)
+        ? data
+        : (data.clips ?? data.songs ?? data.data);
+      const hasResult =
+        Array.isArray(clips) &&
+        clips.some((c) =>
+          ["running", "pending", "succeeded"].includes(c?.state ?? c?.status),
+        );
+      if (
+        !hasResult &&
+        !["pending", "running"].includes(data.state ?? data.status)
+      )
+        return send(
+          {
+            error:
+              "Nije pronađen aktivan ili dovršen zadatak. Provjeri task_id kod podrške.",
+          },
+          409,
+        );
+      const saved = await run(
+        "UPDATE sonicjobs SET task=?, state='coverQueued' WHERE id=? AND state='unknown' AND task IS NULL",
+        b.task,
+        b.id,
+      );
+      if (!saved.rowsAffected) return send({ error: "Osvježi povijest." }, 409);
+      row.state = "coverQueued";
+      row.task = b.task;
+    }
     const isCover = row.state === "coverQueued";
     let single = row.state === "coverSingle";
     if (row.state === "queued" || isCover) {
       if (!enabled)
         return send({ error: "Provjeri postavke AIMusicAPI." }, 503);
-      const json = await provider("sonic/task/" + row.task);
+      const json = recovered ?? (await provider("sonic/task/" + row.task));
       const d = json.data ?? json;
       const clips = Array.isArray(d) ? d : (d.clips ?? d.songs ?? d.data);
       const failed = (x) =>

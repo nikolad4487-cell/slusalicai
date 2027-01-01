@@ -130,9 +130,13 @@ export default function SonicStudio({ visible, request }: Props) {
       form.current?.scrollIntoView({ block: "start", behavior: "smooth" });
     });
   }
-  async function check(id: string) {
+  async function check(id: string, task?: string) {
     await perform(async () => {
-      const result = await call({ action: "sonic.status", id });
+      const result = await call(
+        task
+          ? { action: "sonic.recover", id, task }
+          : { action: "sonic.status", id },
+      );
       if (result.state === "ready") play({ id, tracks: result.tracks });
       await refresh();
       pause(false);
@@ -400,6 +404,53 @@ export default function SonicStudio({ visible, request }: Props) {
                 {new Date(s.stamp).toLocaleString("hr-HR")} · {states[s.state]}
               </small>
               <h3>{s.title}</h3>
+              {s.state === "unknown" && (
+                <div>
+                  <p>
+                    Ne šalji pjesmu ponovno. Ako imaš task_id, ovdje možeš
+                    dohvatiti postojeći rezultat bez novog generiranja.
+                  </p>
+                  <a
+                    href={
+                      "mailto:support@aimusicapi.ai?subject=" +
+                      encodeURIComponent("Missing Sonic task ID") +
+                      "&body=" +
+                      encodeURIComponent(
+                        "Hello, please locate my Sonic task for " +
+                          s.title +
+                          " submitted around " +
+                          new Date(s.stamp).toISOString() +
+                          " (UTC). I did not receive a task_id. Please send the task_id and result link, or restore any charged credits if generation failed. Please do not start a new generation.",
+                      )
+                    }
+                  >
+                    Zatraži task_id od podrške
+                  </a>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const task = String(
+                        new FormData(e.currentTarget).get("task") ?? "",
+                      ).trim();
+                      if (task) void check(s.id, task);
+                    }}
+                  >
+                    <label>
+                      Postojeći task_id
+                      <input
+                        required
+                        name="task"
+                        maxLength={150}
+                        autoComplete="off"
+                        placeholder="ID zadatka iz AIMusicAPI-ja"
+                      />
+                    </label>
+                    <button disabled={busy}>
+                      Oporavi zadatak bez generiranja
+                    </button>
+                  </form>
+                </div>
+              )}
               {(s.state === "ready" || s.state === "queued") && (
                 <button disabled={busy} onClick={() => check(s.id)}>
                   {s.state === "ready" ? "Otvori snimke" : "Provjeri status"}
